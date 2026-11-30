@@ -19495,7 +19495,7 @@ async function api(method, path, body, signal) {
       });
     }
     const agents = presetsAgentsMode();
-    $("presetsAgentRow").hidden = !agents;
+    $("presetsAgentCtl").hidden = !agents;
     $("presetsImportBtn").hidden = !agents;
     if (persist) savePresetsViewMode();
     renderPresetsAgentSelect();
