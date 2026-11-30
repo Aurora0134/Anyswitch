@@ -1951,7 +1951,7 @@
   }
   .seg-switch-btn {
     appearance: none; border: 0; background: transparent; color: var(--text-3);
-    font: inherit; font-size: 12.5px; font-weight: 650; line-height: 1;
+    font: inherit; font-size: 12.5px; font-weight: 500; line-height: 1;
     display: inline-flex; align-items: center; justify-content: center;
     padding: 6px 10px; border-radius: var(--radius-sm, 6px); cursor: pointer; white-space: nowrap;
     transition: background 140ms var(--ease-out), color 140ms var(--ease-out), box-shadow 140ms var(--ease-out);
@@ -2955,6 +2955,15 @@
   .skills-ep-count.full { color: var(--accent); font-weight: 600; }
   /* 预设文本长度可视化：卡片头「上下文占用条」(ctx-meter) + 行内单预设长度徽标 (ctx-preset-badge) */
   .ctx-meter { display: inline-flex; align-items: center; gap: 9px; white-space: nowrap; }
+  /* 预设列表卡片头的「当前 Agent」紧凑控件：margin-left:auto 与计量槽成组归右；
+     下拉收窄压低，与卡片头 14px 内边距相容（双层类提权：.sessions-sel 的 width:100%
+     等定义在后排，单层类平权会被它盖掉）。[hidden] 兜底：inline-flex 会盖掉 UA 的 hidden 隐藏 */
+  .presets-agent-ctl { display: inline-flex; align-items: center; gap: 7px; margin-left: auto; margin-right: 12px; min-width: 0; }
+  .presets-agent-ctl[hidden] { display: none; }
+  .presets-agent-ctl-label { font-family: var(--font-mono); font-size: 11px; color: var(--text-4); white-space: nowrap; }
+  .presets-agent-ctl .presets-agent-sel { width: auto; max-width: 180px; padding: 3px 6px; font-size: 12px; }
+  /* 卡片 A：说明小字向所属开关行收紧（行底 7px 内边距 + 小字 2px 上距合计偏松） */
+  #presetsView .card-body > .skills-detail-relpath { margin-top: -4px; }
   .ctx-bar {
     position: relative; width: 88px; height: 7px; border-radius: 999px;
     background: var(--surface-sunken);
