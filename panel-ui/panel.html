@@ -1541,7 +1541,7 @@ if (window.panelStartupController) panelStartupPlay();
     <div class="skills-grid">
 
       <div class="skills-col">
-        <!-- 卡片 A：全局设置（预设功能总开关） -->
+        <!-- 卡片 A：全局设置（视图切换 + 预设功能总开关） -->
         <div class="panel-card">
           <div class="card-header">
             <h2 class="card-title">
@@ -1550,6 +1550,14 @@ if (window.panelStartupController) panelStartupPlay();
             </h2>
           </div>
           <div class="card-body">
+            <!-- 视图切换：双选文字钮（.seg-switch 与「更新通道」同构），即点即切并记忆 -->
+            <div class="skills-skill-row">
+              <span class="skills-skill-name">切换视图</span>
+              <div class="seg-switch" id="presetsViewSeg" role="radiogroup" aria-label="切换视图">
+                <button type="button" class="seg-switch-btn" data-presets-view-choice="presets" role="radio" aria-checked="true" title="以预设为中心：管理全部预设及其注入各 Agent 的情况">按预设管理</button>
+                <button type="button" class="seg-switch-btn" data-presets-view-choice="agents" role="radio" aria-checked="false" title="以 Agent 为中心：查看并管理单个 Agent 的预设注入">按 Agent 管理</button>
+              </div>
+            </div>
             <div class="skills-skill-row">
               <span class="skills-skill-name">启用预设注入</span>
               <label class="toggle"><input type="checkbox" id="presetsMasterToggle"><span class="slider"></span></label>
@@ -1558,7 +1566,9 @@ if (window.panelStartupController) panelStartupPlay();
           </div>
         </div>
 
-        <!-- 卡片 B：预设列表（Ctrl+点击多选照 skills，焦点驱动右侧详情卡；右键菜单单选编辑/启停/删除、多选批量删除） -->
+        <!-- 卡片 B：预设列表（Ctrl+点击多选照 skills，焦点驱动右侧详情卡；右键菜单单选编辑/启停/删除、多选批量删除）。
+             按 Agent 管理视图下：只列与当前 Agent 关联的预设（行内不再显示注入数徽标、停用行压暗、
+             计量槽按当前 Agent 口径、拖拽排序禁用），并多出「当前 Agent」选择行与「导入已有」按钮 -->
         <div class="panel-card">
           <div class="card-header">
             <h2 class="card-title">
@@ -1574,8 +1584,17 @@ if (window.panelStartupController) panelStartupPlay();
             </div>
           </div>
           <div class="card-body">
+            <!-- 按 Agent 管理视图的专属行：切换当前 Agent（选择记忆在本地）；按预设管理视图隐藏 -->
+            <div class="skills-skill-row" id="presetsAgentRow" style="margin-bottom:10px;" hidden>
+              <span class="skills-skill-name">当前 Agent</span>
+              <span style="display:flex; align-items:center; gap:8px; min-width:0;">
+                <select class="sessions-sel" id="presetsAgentSelect" style="width:auto; max-width:240px;"></select>
+                <span id="presetsAgentSync"></span>
+              </span>
+            </div>
             <div class="skills-btn-row">
               <button class="btn" id="presetsAddBtn" title="新建预设：预注入到各 Agent 的全局指令文件的 prompt">新增预设</button>
+              <button class="btn" id="presetsImportBtn" title="把已存在但未注入当前 Agent 的预设批量注入" hidden>导入已有</button>
               <button class="btn" id="presetsRefreshBtn">刷新</button>
             </div>
             <div class="skills-filter-row" style="margin-top:10px;">
@@ -1587,7 +1606,7 @@ if (window.panelStartupController) panelStartupPlay();
       </div>
 
       <div class="skills-col">
-        <!-- 卡片 C：选中预设的详情（编辑/删除 + 逐 Agent 注入开关） -->
+        <!-- 卡片 C：选中预设的详情（编辑/删除 + 逐 Agent 注入开关；按 Agent 管理视图下只留当前 Agent 一行、批量按钮隐藏） -->
         <div class="panel-card">
           <div class="card-header">
             <h2 class="card-title">
