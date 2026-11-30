@@ -1,5 +1,5 @@
 import { createServer, request } from "node:http";
-import { createOpenAIHandler, openAIError } from "./openai-handler.mjs";
+import { createOpenAIHandler, normalizeDeveloperRole, openAIError } from "./openai-handler.mjs";
 import { parseOpenAIPath, buildOpenAIPath, AGENT_SEGMENT_SEPARATOR, AGGREGATE_ENTRY_SEGMENT } from "./openai-path.mjs";
 import { createHandler, errorBody } from "./handler.mjs";
 import { sendJson, runStreamWithKeepAlive, openAIStreamChannel, anthropicStreamChannel, responsesStreamChannel, appendFailoverContext, logIdentitySegment } from "./stream-pipe.mjs";
@@ -1081,7 +1081,12 @@ export function createOpenAIRelayServer(deps) {
               deps,
               agentId: openaiAgentId,
               fillChunkEnvelope: chunkEnvelopeRepairFor(openaiAgentId, body?.model),
-              originalBody: body,
+              // The keep-alive resume rebuilds from this body through
+              // overrideBody, which deliberately skips the handler's
+              // input-body plumbing — so the developer→system relabel must
+              // land here as well, or a truncated turn's resume would put the
+              // role back on the wire.
+              originalBody: normalizeDeveloperRole(body),
               ...(memberPlan
                 ? {
                     // One callable per candidate member; the keep-alive loop

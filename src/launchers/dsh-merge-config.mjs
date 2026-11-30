@@ -200,6 +200,26 @@ function isManagedDshProvider(provider) {
   return provider?.headers?.["x-agent-id"] === "dsh";
 }
 
+// Upstreams that never answer a request whose instruction message carries the
+// `developer` role (verified by direct probing through the relay: the
+// connection is held open with zero bytes, so the client waits out its full
+// idle timeout — no 4xx, nothing). DSH's pi-ai dispatch sends the system
+// prompt as `developer` for every model that declares reasoning unless the
+// route states the endpoint does not take it, so these ids need that
+// statement written here; the relay also relabels `developer` to `system` on
+// the way out (openai-handler.mjs), which covers every other model behind the
+// same gateways. Matched by exact model id, with the bare last segment of
+// gateway-prefixed ids ("ali/kimi-k3" → "kimi-k3") matching too — same keying
+// as the reasoning knowledge tier.
+const DEVELOPER_ROLE_REJECTED_MODELS = new Set(["kimi-k3", "Kimi-K3-mix", "gemini-3.8-flash"]);
+
+function rejectsDeveloperRole(modelId) {
+  if (typeof modelId !== "string") return false;
+  if (DEVELOPER_ROLE_REJECTED_MODELS.has(modelId)) return true;
+  const slash = modelId.lastIndexOf("/");
+  return slash >= 0 && DEVELOPER_ROLE_REJECTED_MODELS.has(modelId.slice(slash + 1));
+}
+
 export function buildDshProviderEntry(providerId, provider, port, token, knowledge, catalog = null, includeEfforts = true) {
   const providerKey = dshProviderKey(providerId, provider);
   // Pseudo-channels (auto routing) name a different relay URL segment than
@@ -246,6 +266,15 @@ export function buildDshProviderEntry(providerId, provider, port, token, knowled
           providerThinkingFormat = providerThinkingFormat === null ? resolved.thinkingFormat : providerThinkingFormat;
         }
       }
+    }
+
+    // These upstreams never answer a `developer` instruction message (see
+    // DEVELOPER_ROLE_REJECTED_MODELS above): declare that so DSH's own
+    // dispatch keeps `system` for them instead of waiting out the idle
+    // timeout. Merged into any compat the knowledge base already produced
+    // (e.g. kimi-k3's thinkingFormat), never replacing it.
+    if (rejectsDeveloperRole(modelId)) {
+      entry.compat = { ...(entry.compat ?? {}), supportsDeveloperRole: false };
     }
 
     models.push(entry);

@@ -192,6 +192,27 @@ function hasUsableIdentity(call) {
     && typeof call?.function?.name === "string" && call.function.name.length > 0;
 }
 
+// Upstreams that never learned OpenAI's newer `developer` instruction role do
+// not answer a request carrying it (observed: the kimi-k3 routes behind the
+// sensenova and a6api channels, and sta1n's gemini-3.8-flash, hold the
+// connection open with zero bytes until the client's idle timeout fires — no
+// 4xx, nothing). `system` is the one instruction role every OpenAI-compatible
+// upstream accepts, and OpenAI itself maps it to `developer` for the models
+// that speak the hierarchy, so relabeling loses nothing upstream. Rewrite the
+// role on the way out: every `developer` message becomes `system`, all other
+// fields pass through untouched, and the client's body object is never
+// mutated (a copy is built only when a developer message actually exists).
+export function normalizeDeveloperRole(body) {
+  if (!Array.isArray(body?.messages)) return body;
+  let touched = false;
+  const messages = body.messages.map((message) => {
+    if (message === null || typeof message !== "object" || message.role !== "developer") return message;
+    touched = true;
+    return { ...message, role: "system" };
+  });
+  return touched ? { ...body, messages } : body;
+}
+
 export function createOpenAIHandler(deps) {
   const {
     loadStore,
@@ -428,7 +449,7 @@ export function createOpenAIHandler(deps) {
     // appended (see runStreamWithKeepAlive), and must not re-run this
     // function's own input-body plumbing on the stitched body.
     const sourceBody = options.overrideBody !== undefined ? options.overrideBody : body;
-    const normalizedBody = normalizeToolCallArguments(stripUnusableToolCalls(sourceBody));
+    const normalizedBody = normalizeToolCallArguments(stripUnusableToolCalls(normalizeDeveloperRole(sourceBody)));
     const withUsage = normalizedBody.stream === true
       ? {
           ...normalizedBody,
