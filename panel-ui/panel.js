@@ -19351,6 +19351,35 @@ async function api(method, path, body, signal) {
   let presetsFocusId = null;     // 焦点 = 集合中最后加入且仍在的成员，驱动详情卡
   let presetsFilter = "";
 
+  // ── 视图模式：按预设管理（全局，默认）/ 按 Agent 管理（单端点视角）。两者本地记忆 ──
+  const PRESETS_VIEW_LS_KEY = "panel-presets-view";
+  const PRESETS_AGENT_LS_KEY = "panel-presets-agent";
+  function loadPresetsViewMode() {
+    try { return localStorage.getItem(PRESETS_VIEW_LS_KEY) === "agents" ? "agents" : "presets"; } catch { return "presets"; }
+  }
+  function loadPresetsAgentId() {
+    try { return localStorage.getItem(PRESETS_AGENT_LS_KEY) || null; } catch { return null; }
+  }
+  let presetsViewMode = loadPresetsViewMode();
+  let presetsAgentId = loadPresetsAgentId(); // 按 Agent 管理视图的当前端点 id（可能已失效，渲染前 reconcile）
+  function presetsAgentsMode() { return presetsViewMode === "agents"; }
+  function savePresetsViewMode() {
+    try { localStorage.setItem(PRESETS_VIEW_LS_KEY, presetsViewMode); } catch {}
+  }
+  function savePresetsAgentId() {
+    try { localStorage.setItem(PRESETS_AGENT_LS_KEY, presetsAgentId || ""); } catch {}
+  }
+  // 当前端点：选中 id 失效（端点被摘/清单重滤）时回退到清单第一员并写回记忆
+  function presetsCurrentEndpoint() {
+    const endpoints = (presetsState && presetsState.endpoints) || [];
+    if (!endpoints.length) return null;
+    const cur = endpoints.find((ep) => ep.id === presetsAgentId);
+    if (cur) return cur;
+    presetsAgentId = endpoints[0].id;
+    savePresetsAgentId();
+    return endpoints[0];
+  }
+
   // Set 保持插入序：最后一员即「最后加入且仍在集合中的」成员（焦点回退用，照 skills）
   function presetsLastSelectionId() {
     let last = null;
@@ -19411,6 +19440,7 @@ async function api(method, path, body, signal) {
       }
       reconcilePresetsSelection();
       renderPresetsMaster();
+      renderPresetsAgentSelect();
       renderPresetsList();
       renderPresetDetail();
     } catch (e) {
@@ -19454,7 +19484,68 @@ async function api(method, path, body, signal) {
     if (!presetsSelection.has(presetsFocusId)) presetsFocusId = presetsLastSelectionId();
   }
 
+  // 视图模式唯一切换口：载入回显与点选都走这里。只动 aria-checked 与两块显隐，
+  // 列表/计量槽/详情卡的差分全部读 presetsViewMode，不在这里各说各话。
+  function applyPresetsViewMode(mode, persist) {
+    presetsViewMode = mode === "agents" ? "agents" : "presets";
+    const seg = $("presetsViewSeg");
+    if (seg) {
+      seg.querySelectorAll("[data-presets-view-choice]").forEach((b) => {
+        b.setAttribute("aria-checked", String(b.dataset.presetsViewChoice === presetsViewMode));
+      });
+    }
+    const agents = presetsAgentsMode();
+    $("presetsAgentRow").hidden = !agents;
+    $("presetsImportBtn").hidden = !agents;
+    if (persist) savePresetsViewMode();
+    renderPresetsAgentSelect();
+    // 初始化阶段状态未回包时不抢渲（否则首载前闪空态）；切换视图时状态已在手
+    if (!presetsState) return;
+    renderPresetsList();
+    renderPresetDetail();
+  }
+
+  // 当前 Agent 下拉：选项 = 服务端下发的端点清单；无可用端点时禁用并占位
+  function renderPresetsAgentSelect() {
+    const sel = $("presetsAgentSelect");
+    if (!sel) return;
+    const endpoints = (presetsState && presetsState.endpoints) || [];
+    if (!endpoints.length) {
+      sel.innerHTML = '<option value="">暂无可用 Agent</option>';
+      sel.disabled = true;
+      const syncBox = $("presetsAgentSync");
+      if (syncBox) syncBox.innerHTML = "";
+      return;
+    }
+    const cur = presetsCurrentEndpoint();
+    sel.disabled = false;
+    sel.innerHTML = endpoints.map((ep) =>
+      `<option value="${escapeHtml(ep.id)}" title="${escapeHtml(ep.targetRel || "")}">${escapeHtml(ep.label)}</option>`
+    ).join("");
+    sel.value = cur ? cur.id : "";
+    // 当前端点的同步状态（详情卡逐端点行同款判定）：失败时在下行右侧贴一枚徽标
+    const syncBox = $("presetsAgentSync");
+    if (syncBox) {
+      const rec = cur && presetsState.sync ? presetsState.sync[cur.id] : null;
+      const err = rec && rec.ok === false ? (rec.error || "同步失败") : "";
+      syncBox.innerHTML = err ? `<span class="badge badge-warn" title="${escapeHtml(err)}">同步失败</span>` : "";
+    }
+  }
+
   function initPresetsTab() {
+    $("presetsViewSeg").querySelectorAll("[data-presets-view-choice]").forEach((b) => {
+      b.onclick = () => {
+        if (b.dataset.presetsViewChoice !== presetsViewMode) applyPresetsViewMode(b.dataset.presetsViewChoice, true);
+      };
+    });
+    $("presetsAgentSelect").onchange = (e) => {
+      presetsAgentId = e.target.value || null;
+      savePresetsAgentId();
+      renderPresetsList();
+      renderPresetDetail();
+    };
+    $("presetsImportBtn").onclick = showPresetsImportModal;
+    applyPresetsViewMode(presetsViewMode, false);
     $("presetsAddBtn").onclick = () => showPresetFormModal(null);
     $("presetsRefreshBtn").onclick = runPresetsRefreshWithFeedback;
     $("presetsFilterInput").oninput = (e) => {
@@ -19511,9 +19602,13 @@ async function api(method, path, body, signal) {
       const id = row.getAttribute("data-preset");
       const preset = ((presetsState && presetsState.presets) || []).find((p) => p.id === id);
       if (!preset) return;
+      const agents = presetsAgentsMode();
       if (presetsSelection.has(id)) {
         if (presetsSelection.size > 1) {
-          popSkillsContextMenu(e.clientX, e.clientY, `已选 ${presetsSelection.size} 项`, [
+          popSkillsContextMenu(e.clientX, e.clientY, `已选 ${presetsSelection.size} 项`, agents ? [
+            { label: "批量解除注入", fn: uninjectSelectedPresetsFromCurrentAgent },
+            { label: "删除选中项", danger: true, fn: confirmDeleteSelectedPresets },
+          ] : [
             { label: "删除选中项", danger: true, fn: confirmDeleteSelectedPresets },
           ]);
           return;
@@ -19525,7 +19620,13 @@ async function api(method, path, body, signal) {
         renderPresetsList();
         renderPresetDetail();
       }
-      popSkillsContextMenu(e.clientX, e.clientY, preset.title, [
+      // 按 Agent 管理：菜单语义收敛到当前端点——「解除注入」只作用于当前 Agent；
+      // 「删除」仍是全局删除（二次确认不变）。启停开关在单端点视角易误伤其他 Agent，不下放。
+      popSkillsContextMenu(e.clientX, e.clientY, preset.title, agents ? [
+        { label: "编辑", fn: () => showPresetFormModal(preset) },
+        { label: "从此 Agent 解除注入", fn: () => togglePresetInject((presetsCurrentEndpoint() || {}).id, preset, false) },
+        { label: "删除", danger: true, fn: () => confirmDeletePreset(preset) },
+      ] : [
         { label: "编辑", fn: () => showPresetFormModal(preset) },
         { label: preset.enabled ? "停用" : "启用", fn: () => setPresetEnabled(preset, !preset.enabled) },
         { label: "删除", danger: true, fn: () => confirmDeletePreset(preset) },
@@ -19575,7 +19676,12 @@ async function api(method, path, body, signal) {
 
   // ── 卡片 B：预设列表 ──
   function visiblePresets() {
-    const presets = (presetsState && presetsState.presets) || [];
+    let presets = (presetsState && presetsState.presets) || [];
+    // 按 Agent 管理：只看与当前端点关联的预设（未解除注入即关联；停用预设也在列、渲染压暗）
+    if (presetsAgentsMode()) {
+      const ep = presetsCurrentEndpoint();
+      presets = ep ? presets.filter((p) => !presetOffOn(p, ep.id)) : [];
+    }
     if (!presetsFilter) return presets;
     const hit = (v) => (v || "").toLowerCase().includes(presetsFilter);
     return presets.filter((p) => hit(p.title) || hit(p.tag) || hit(p.content));
@@ -19617,14 +19723,18 @@ async function api(method, path, body, signal) {
     if (pct <= 1.00) return "high";
     return "over";
   }
-  // 用「至少在 1 个端点注入中」的预设正文总长给卡片头占用条上色/出数（与过滤集无关）：
-  // 被停用、或在全部端点都解除注入的预设不计入。判定复用列表行 n/epTotal 的 presetCountedOn 口径。
+  // 占用条口径按视图差分：按预设管理＝「至少在 1 个端点注入中」的预设正文总长；按 Agent
+  // 管理＝只计注入当前端点的（同一 presetCountedOn 口径）。停用、或被解除注入的不计入。
   function paintCtxMeter(presets) {
     const meter = $("ctxMeter");
     if (!meter) return;
+    const agents = presetsAgentsMode();
     const endpoints = (presetsState && presetsState.endpoints) || [];
+    const curEp = agents ? presetsCurrentEndpoint() : null;
     const total = (presets || [])
-      .filter((p) => endpoints.some((ep) => presetCountedOn(p, ep.id)))
+      .filter((p) => agents
+        ? !!(curEp && presetCountedOn(p, curEp.id))
+        : endpoints.some((ep) => presetCountedOn(p, ep.id)))
       .reduce((s, p) => s + presetCharCount(p), 0);
     const pct = total / CTX_BUDGET;
     const tier = ctxTierOf(pct);
@@ -19635,7 +19745,7 @@ async function api(method, path, body, signal) {
     if (totalEl) totalEl.textContent = formatChars(total);
     if (pctEl) pctEl.textContent = Math.round(pct * 100) + "%";
     if (bar) bar.setAttribute("title",
-      `注入文本合计 ${total.toLocaleString()} 字（含标题），约为建议上限 ${CTX_BUDGET.toLocaleString()} 字的 ${Math.round(pct * 100)}%；超出仍可正常注入（${CTX_TIER_NAME[tier]}）`);
+      `${agents ? "注入当前 Agent 的文本合计" : "注入文本合计"} ${total.toLocaleString()} 字（含标题），约为建议上限 ${CTX_BUDGET.toLocaleString()} 字的 ${Math.round(pct * 100)}%；超出仍可正常注入（${CTX_TIER_NAME[tier]}）`);
   }
 
   function renderPresetsList() {
@@ -19654,9 +19764,13 @@ async function api(method, path, body, signal) {
     }
     const filtered = visiblePresets();
     if (!filtered.length) {
-      listEl.innerHTML = '<div class="empty-hint">没有匹配的预设</div>';
+      listEl.innerHTML = presetsFilter
+        ? '<div class="empty-hint">没有匹配的预设</div>'
+        : '<div class="empty-hint">该 Agent 暂无注入的预设，可「新增预设」或「导入已有」</div>';
       return;
     }
+    // 按 Agent 管理时行内不再显示注入数徽标（单端点视角无意义）
+    const agents = presetsAgentsMode();
     const epTotal = ((presetsState && presetsState.endpoints) || []).length;
     // 仅非过滤态可拖拽重排：过滤态行序 ≠ 预设顺序，无法映射新顺序
     const drag = presetsListDraggable() ? ` draggable="true"` : "";
@@ -19664,7 +19778,7 @@ async function api(method, path, body, signal) {
       const n = epTotal
         ? ((presetsState.endpoints || []).filter((ep) => presetCountedOn(p, ep.id))).length
         : 0;
-      const epCount = !epTotal
+      const epCount = (agents || !epTotal)
         ? ""
         : `<span class="skills-ep-count${n >= epTotal ? " full" : n ? " some" : ""}" title="注入 ${n}/${epTotal} 个 Agent">${n}/${epTotal}</span>`;
       const chars = presetCharCount(p);
@@ -19695,7 +19809,8 @@ async function api(method, path, body, signal) {
   let suppressPresetClick = false; // dragend 后吞掉紧随的合成 click，避免误改选中
 
   function presetsListDraggable() {
-    return !$("presetsFilterInput").value.trim();
+    // 按 Agent 管理视同过滤态：可见行是全局顺序的子集，无法映射新顺序
+    return !presetsAgentsMode() && !$("presetsFilterInput").value.trim();
   }
   function presetDragReducedMotion() {
     return window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -19844,7 +19959,11 @@ async function api(method, path, body, signal) {
       body.innerHTML = '<div class="empty-hint">从左侧列表选择一个预设，查看详情并管理 Agent 注入</div>';
       return;
     }
-    const endpoints = (presetsState && presetsState.endpoints) || [];
+    const allEndpoints = (presetsState && presetsState.endpoints) || [];
+    // 按 Agent 管理：注入组只留当前端点一行，避免在单端点视角误改其他 Agent
+    const endpoints = presetsAgentsMode()
+      ? allEndpoints.filter((ep) => ep.id === ((presetsCurrentEndpoint() || {}).id))
+      : allEndpoints;
     const sync = (presetsState && presetsState.sync) || {};
     const rows = endpoints.map((ep) => {
       const injected = presetInjectedOn(preset, ep.id);
@@ -19882,7 +20001,7 @@ async function api(method, path, body, signal) {
       <div class="skills-detail-desc" style="white-space:pre-wrap;">${escapeHtml(preset.content || "（无内容）")}</div>
       <div class="skills-group-title skills-group-title-row" style="margin-top:0; padding-top:0; border-top:none;">
         <span>注入到 Agent</span>
-        <span class="skills-batch-actions">
+        <span class="skills-batch-actions"${presetsAgentsMode() ? " hidden" : ""}>
           <button class="btn btn-mini btn-accent" id="presetsInjectAllBtn">全部注入</button>
           <button class="btn btn-mini btn-warn" id="presetsUninjectAllBtn">全部解除</button>
         </span>
@@ -19940,6 +20059,26 @@ async function api(method, path, body, signal) {
     } catch (e) {
       toast(panelError(e, "操作失败"), true);
     }
+    await refreshPresetsState();
+  }
+
+  // 多选批量解除注入（按 Agent 管理视图）：对选中预设逐个把当前端点置 off，
+  // 已是解除态的跳过，串行与「全部注入/解除」同理
+  async function uninjectSelectedPresetsFromCurrentAgent() {
+    const ep = presetsCurrentEndpoint();
+    if (!ep) return;
+    const presets = (presetsState && presetsState.presets) || [];
+    const selected = presets.filter((p) => presetsSelection.has(p.id));
+    if (!selected.length) return;
+    let changed = 0, failed = 0;
+    for (const p of selected) {
+      if (presetOffOn(p, ep.id)) continue;
+      try {
+        await api("POST", "/api/prompts/override", { endpointId: ep.id, presetId: p.id, off: true });
+        changed++;
+      } catch { failed++; }
+    }
+    toast(failed ? `解除完成：成功 ${changed}、失败 ${failed}` : `已解除 ${changed} 个预设的注入`, failed > 0);
     await refreshPresetsState();
   }
 
@@ -20026,7 +20165,21 @@ async function api(method, path, body, signal) {
             toast("预设已保存");
           } else {
             const created = await api("POST", "/api/prompts/preset/create", { title, tag, content });
-            if (created?.preset?.id) { presetsSelection = new Set([created.preset.id]); presetsFocusId = created.preset.id; }
+            if (created?.preset?.id) {
+              presetsSelection = new Set([created.preset.id]); presetsFocusId = created.preset.id;
+              // 按 Agent 管理：新预设默认只注入当前端点，其余逐个置 off（与详情卡「全部解除」
+              // 同循环）；部分失败会留中间态，toast 提示、刷新兜底，可重试
+              if (presetsAgentsMode()) {
+                const cur = presetsCurrentEndpoint();
+                const others = ((presetsState && presetsState.endpoints) || []).filter((ep) => !cur || ep.id !== cur.id);
+                let offFailed = 0;
+                for (const ep of others) {
+                  try { await api("POST", "/api/prompts/override", { endpointId: ep.id, presetId: created.preset.id, off: true }); }
+                  catch { offFailed++; }
+                }
+                if (offFailed) toast(`${offFailed} 个 Agent 的解除注入失败，请切到「按预设管理」视图检查`, true);
+              }
+            }
             toast("预设已创建");
           }
         } catch (e) {
@@ -20035,6 +20188,74 @@ async function api(method, path, body, signal) {
         await refreshPresetsState();
       },
     });
+  }
+
+  // ── 「导入已有」弹窗（按 Agent 管理视图专属）：列出未关联当前端点的预设，勾选后
+  // 批量注入（逐个 override off:false）。行结构与确认键计数复用 BYOK 导入弹窗的
+  // byok-import-* 既有类与范式；勾选态存 importUnchecked 集合而非 DOM，过滤重渲不丢。
+  function showPresetsImportModal() {
+    const ep = presetsCurrentEndpoint();
+    if (!ep) return;
+    const candidates = ((presetsState && presetsState.presets) || []).filter((p) => presetOffOn(p, ep.id));
+    const importUnchecked = new Set();
+    const importCheckedIds = () => candidates.filter((p) => !importUnchecked.has(p.id)).map((p) => p.id);
+    function updateImportConfirm() {
+      const btn = $("skillsModalConfirmBtn");
+      if (!btn) return;
+      const n = importCheckedIds().length;
+      btn.textContent = `注入所选（${n}）`;
+      btn.disabled = n === 0;
+    }
+    function renderImportRows() {
+      const box = $("presetsImportList");
+      if (!box) return;
+      if (!candidates.length) {
+        box.innerHTML = '<div class="byok-import-empty">当前 Agent 已注入全部已有预设</div>';
+        updateImportConfirm();
+        return;
+      }
+      const f = (($("presetsImportFilter") || {}).value || "").trim().toLowerCase();
+      const hit = (v) => (v || "").toLowerCase().includes(f);
+      const shown = f ? candidates.filter((p) => hit(p.title) || hit(p.tag) || hit(p.content)) : candidates;
+      box.innerHTML = shown.map((p) => {
+        const tagBadge = p.tag ? ` <span class="badge badge-neutral">${escapeHtml(p.tag)}</span>` : "";
+        const chars = presetCharCount(p);
+        return `<label class="byok-import-row"><input type="checkbox" data-import-preset="${escapeHtml(p.id)}"${importUnchecked.has(p.id) ? "" : " checked"}>` +
+          `<span class="byok-import-row-main">${escapeHtml(p.title)}${tagBadge}</span>` +
+          `<span class="badge ctx-preset-badge ${presetBadgeClass(chars)}" title="注入 ${chars} 字">${formatCharsCompact(chars)}</span></label>`;
+      }).join("") || '<div class="byok-import-empty">没有匹配的预设</div>';
+      box.querySelectorAll('input[type="checkbox"][data-import-preset]').forEach((cb) => {
+        cb.onchange = () => {
+          if (cb.checked) importUnchecked.delete(cb.dataset.importPreset);
+          else importUnchecked.add(cb.dataset.importPreset);
+          updateImportConfirm();
+        };
+      });
+      updateImportConfirm();
+    }
+    showSkillsModal({
+      title: "导入已有预设",
+      wide: true,
+      confirmText: "注入所选（0）",
+      bodyHtml: `
+        <div class="byok-import-lead">勾选要注入到「${escapeHtml(ep.label)}」的已有预设</div>
+        <input class="skills-path-input" id="presetsImportFilter" placeholder="过滤标题 / tag / 正文…" style="width:100%; box-sizing:border-box;">
+        <div class="byok-import-groups" id="presetsImportList" style="margin-top:8px;"></div>`,
+      onConfirm: async () => {
+        const ids = importCheckedIds();
+        let changed = 0, failed = 0;
+        for (const pid of ids) {
+          try {
+            await api("POST", "/api/prompts/override", { endpointId: ep.id, presetId: pid, off: false });
+            changed++;
+          } catch { failed++; }
+        }
+        toast(failed ? `导入完成：成功 ${changed}、失败 ${failed}` : `已导入 ${changed} 个预设到「${ep.label}」`, failed > 0);
+        await refreshPresetsState();
+      },
+    });
+    $("presetsImportFilter").oninput = renderImportRows;
+    renderImportRows();
   }
 
   // ══════════════════════════════════════════════════════════════════
