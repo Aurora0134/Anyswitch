@@ -6,7 +6,7 @@ import { validateStore } from "../store/store-schema.mjs";
 import { resolvePool, poolMembersWithModel, poolModelsUnion, createStickyTable } from "../channels/pool-routing.mjs";
 import { createLoadBalancer } from "../channels/pool-load-routing.mjs";
 import { AUTO_MODEL, resolveChain, resolveVirtualModelEntry, expandChainNode, createChainState, noteChainSuccess, noteChainFailure, logChainDemote, chainNodeKey, uniqueMemberId } from "../channels/chain-routing.mjs";
-import { defaultEffortInjector, looksLikeEffortRejection, readResponseText } from "../catalog/effort-injection.mjs";
+import { defaultEffortInjector, looksLikeEffortRejection, readResponseText, EFFORT_REQUEST_FIELD } from "../catalog/effort-injection.mjs";
 import { buildChannelModelSlugCatalog } from "../channels/channel-model-slug.mjs";
 import { requestModelIsTextOnly, looksLikeTextOnlyRejection } from "../catalog/text-models.mjs";
 import { requestHasImages, stripImages, noteImageFallback } from "./media-strip.mjs";
@@ -462,7 +462,7 @@ export function createOpenAIHandler(deps) {
     // A client that named its own level wins; this only ever fills a gap. The
     // store row rides along so a channel that states its own levels wins over
     // the library, same rule as the config face.
-    const { body: injectedBody, injected } = efforts.inject({
+    const { body: injectedBody } = efforts.inject({
       providerId,
       body: withUsage,
       model: provider.models?.[withUsage.model],
@@ -515,16 +515,27 @@ export function createOpenAIHandler(deps) {
     // 429/5xx 是上游的问题，不改变「我还能服务」这个事实。
     serviceHealth?.recordSuccess();
 
+    // The wire body carries an effort level in two flavors: the relay injected
+    // one, or the client named its own in the request body (codex's Responses
+    // translation puts reasoning.effort there directly). A 400/422 whose
+    // wording names the parameter is the channel saying it cannot take it at
+    // all, so the strip retry below must fire for either flavor — a
+    // client-chosen level used to fail the whole request instead of degrading
+    // to no level (responses-translate.mjs documents this exact contract).
+    const effortOnWire = EFFORT_REQUEST_FIELD in outboundBody;
+
     // A gateway that does not take the parameter at all gets the same request
     // back off without it, once; the channel is then left alone for the rest of
-    // this process's life. Only a level WE added can be removed this way.
+    // this process's life. Injected or client-named, the removal is the same
+    // one-shot field strip — the latch only governs future INJECTION, a
+    // client's own field keeps arriving per request.
     let firstRejectionDetail = null;
-    if (!upstream.ok && (injected !== null || (requestHasImages(outboundBody) && imageFallbackGate()))) {
+    if (!upstream.ok && (effortOnWire || (requestHasImages(outboundBody) && imageFallbackGate()))) {
       firstRejectionDetail = await readResponseText(upstream);
     }
 
     let effortRetried = false;
-    if (!upstream.ok && injected !== null) {
+    if (!upstream.ok && effortOnWire) {
       if (looksLikeEffortRejection(upstream.status, firstRejectionDetail ?? "")) {
         upstreamFetch.releaseResponse?.(upstream);
         efforts.noteRejected(providerId);
