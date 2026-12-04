@@ -58,8 +58,11 @@ function notSkipped(src) {
   return !src.split(/[\\/]/).some((part) => SKIP_NAMES.has(part));
 }
 
+// dereference：Skills 仓库里可能有符号链接（如 skill 内指回自己 demos 目录的
+// workbench 链接）。Windows 上创建符号链接要特权，原样复制直接 EPERM；zip 包
+// 也装不下链接语义。复制链接目标的真实内容，导出包与导入落盘都是实体文件。
 function copyTree(src, dest) {
-  cpSync(src, dest, { recursive: true, filter: notSkipped });
+  cpSync(src, dest, { recursive: true, dereference: true, filter: notSkipped });
 }
 
 function stamp(now) {
