@@ -273,16 +273,14 @@
   ::-webkit-scrollbar-track { background: transparent; }
   ::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 5px; }
   ::-webkit-scrollbar-thumb:hover { background: var(--text-4); }
-  /* 滚动条槽位恒留：各页内容高度不同，文档滚动条时有时无（一屏装得下就没有），而它要
-     在布局里吃掉 10px——.layout-container 是按可用宽度居中的，于是整列内容连同设置页头
-     行的页题一起左右各挪 5px，页题到左栏的间距也跟着变（1920 宽下实测 151px ↔ 156px），
-     切子 tab 时看着就是标题跳了一下。槽位恒留后，有无滚动条都不再改可用宽度。
-     终端页例外：它满屏、自身不滚（body.terminal-mode 已 overflow:hidden），槽位只会白
-     让 xterm 少 10px 宽。首帧那一帧还没有 body.terminal-mode，按首帧标记重述同一档，
-     见文件尾「首帧视图落位」段。 */
-  html { scrollbar-gutter: stable; }
-  html:has(body.terminal-mode) { scrollbar-gutter: auto; }
-  /* 与槽位恒留成对：满屏浮层用 inset:0 取宽，量到的是扣掉槽位的可用宽度，右缘会漏出
+  /* 滚动条槽位不恒留（2026-12 回退 stable → auto）：stable 曾消除「滚动/不滚动」视图
+     切换时整列内容 ±5px 的横移（槽位吃 10px 可用宽度、居中列连带页题左右各挪 5px，
+     1920 宽下实测页题到左栏间距 151px ↔ 156px），代价是文档不溢出时视口右缘恒留
+     10px 空槽——浏览器里习以为常，在无边框桌面窗口里却是贴着窗口右缘的空白竖条：
+     不渲染内容、吞掉点击（实测 elementFromPoint 在该带全部落空）。两害相权取消除
+     死区：横移只在视图切换的一瞬，死区却是常驻且不可交互。
+     终端页自身不滚（body.terminal-mode 已 overflow:hidden），auto 下天然无槽位。 */
+  /* 满屏浮层用 inset:0 取宽，量到的是扣掉滚动条的可用宽度，右缘会漏出
      一条没被盖住的底色带（开屏层的亚克力、弹窗与会话删除的压暗都缺这一条，实测暗色
      下是 #16171b 对 #0f1014）。100vw 含滚动条宽度，铺满整窗；三者都是 fixed 层，fixed
      元素不计入可滚动范围，不会凭空撑出横向滚动条。
@@ -6260,11 +6258,6 @@
   html[data-prepaint-view="terminal"] body header.site-head { display: none; }
   html[data-prepaint-view="terminal"] body > footer { display: none; }
   html[data-prepaint-view="terminal"] body main.layout-container { max-width: none; padding: 0 0 0 72px; margin: 0; }
-  /* 终端页首帧同样不占滚动条槽位：上面那条只是把 body 的滚动收掉，而槽位恒留挂在
-     <html> 上（那是文档滚动容器），不收就白让终端屏少 10px 宽——首帧窄 10px、落定后
-     由 body.terminal-mode 那条收回，等于整屏横跳一次。与基座那条「终端态豁免槽位」
-     同值，两处必须一起改。 */
-  html[data-prepaint-view="terminal"] { scrollbar-gutter: auto; }
   /* 首帧按栏宽留位，交给运行时布局时无需重排。 */
   @media (min-width: 1200px) {
     html[data-prepaint-view="terminal"] body main.layout-container { padding-left: 216px; }
