@@ -2555,7 +2555,7 @@ if (window.panelStartupController) panelStartupPlay();
               <div class="data-bundle-meta" id="dataImportMeta"></div>
               <div class="modal-item-desc">导入 zip 配置包，写入前自动备份当前配置。</div>
             </div>
-            <button type="button" class="btn btn-mini" id="dataImportPickBtn">选择配置包</button>
+            <button type="button" class="btn btn-mini" id="dataImportPickBtn">导入配置包</button>
           </div>
         </div>
       </div>
@@ -2819,8 +2819,15 @@ if (window.panelStartupController) panelStartupPlay();
       </button>
     </div>
     <div class="modal-body">
-      <div class="data-bundle-status" id="dataImportModalSummary"></div>
-      <div class="data-bundle-meta" id="dataImportModalMeta"></div>
+      <div class="data-import-dropzone" id="dataImportDropzone" role="button" tabindex="0" aria-label="将配置包拖到此处">
+        <svg class="data-import-drop-icon" viewBox="0 0 48 48" aria-hidden="true"><path d="M24 31V7m0 0-9 9m9-9 9 9M9 29v10h30V29"/></svg>
+        <div class="data-import-drop-title" id="dataImportDropTitle">将配置包拖到此处</div>
+        <div class="data-import-drop-subtitle" id="dataImportDropSubtitle">也可以点击此处选择文件</div>
+        <div class="data-import-drop-file" id="dataImportDropFile" hidden></div>
+        <button type="button" class="btn btn-mini data-import-reselect" id="dataImportReselect" hidden>重新选择</button>
+      </div>
+      <div class="data-bundle-status" id="dataImportModalSummary" hidden></div>
+      <div class="data-bundle-meta" id="dataImportModalMeta" hidden></div>
       <div class="data-skills-inline" id="dataSkillsRepoLine" hidden>
         <label id="dataSkillsRepoLabel">
           <input type="checkbox" id="dataSkillsRepoCheck" checked>
@@ -2850,7 +2857,7 @@ if (window.panelStartupController) panelStartupPlay();
     </div>
     <div class="modal-foot">
       <button class="btn" id="dataImportModalCancel">取消</button>
-      <button class="btn btn-primary" id="dataImportApplyBtn">备份并导入</button>
+      <button class="btn btn-primary" id="dataImportApplyBtn" hidden>备份并导入</button>
     </div>
   </div>
 </div>

@@ -18,10 +18,10 @@
 // routes. Credentials are never echoed. The relay Bearer token still guards
 // /v1/* and /openai/* and is not pasted into the browser.
 
-import { mkdirSync, readFileSync, statSync, existsSync } from "node:fs";
+import { mkdirSync, readFileSync, statSync, existsSync, writeFileSync, unlinkSync, readdirSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadStore, storePaths as defaultStorePaths } from "../store/store-io.mjs";
@@ -130,6 +130,54 @@ const LOG_PAGE_SIZES = [20, 50, 100];
 // BodyTooLargeError in server.mjs / openai-server.mjs,
 // defined locally so the panel does not drag in the relay's dep chain.
 const MAX_BODY_BYTES = 1024 * 1024;
+  const IMPORT_UPLOAD_MAX_BYTES = 256 * 1024 * 1024;
+  const IMPORT_UPLOAD_DIR = join(tmpdir(), "anyswitch-import-uploads");
+  const importUploads = new Map();
+  const pickedImportPaths = new Map();
+  function cleanupImportUpload(id) { const item = importUploads.get(id); if (!item) return; importUploads.delete(id); try { unlinkSync(item.path); } catch {} }
+  function sweepImportUploads() { const now = Date.now(); for (const [id, item] of importUploads) if (now - item.createdAt > 60 * 60 * 1000) cleanupImportUpload(id); for (const [target, createdAt] of pickedImportPaths) if (now - createdAt > 60 * 60 * 1000) pickedImportPaths.delete(target); try { for (const name of readdirSync(IMPORT_UPLOAD_DIR)) { if (!/^[0-9a-f-]{36}-/i.test(name)) continue; const target = join(IMPORT_UPLOAD_DIR, name); const stat = statSync(target); if (stat.isFile() && now - stat.mtimeMs > 60 * 60 * 1000) unlinkSync(target); } } catch {} }
+  sweepImportUploads();
+  const importUploadSweepTimer = setInterval(sweepImportUploads, 10 * 60 * 1000);
+  importUploadSweepTimer.unref?.();
+  function readMultipartUpload(req) {
+    return new Promise((resolve, reject) => {
+      const type = String(req.headers["content-type"] || "");
+      const boundary = type.match(/boundary=(?:"([^"]+)"|([^;]+))/i);
+      if (!/^multipart\/form-data/i.test(type) || !boundary) {
+        const error = new Error("需要表单上传内容"); error.statusCode = 400; reject(error); return;
+      }
+      let size = 0;
+      let tooLarge = false;
+      const chunks = [];
+      req.on("data", (chunk) => {
+        size += chunk.length;
+        if (size > IMPORT_UPLOAD_MAX_BYTES + 1024 * 1024) { tooLarge = true; chunks.length = 0; }
+        else if (!tooLarge) chunks.push(chunk);
+      });
+      req.on("end", () => {
+        if (tooLarge) { const error = new Error("上传内容过大或读取失败"); error.statusCode = 413; reject(error); return; }
+        try {
+          const raw = Buffer.concat(chunks); chunks.length = 0;
+          const marker = Buffer.from("--" + (boundary[1] || boundary[2]).trim());
+          const first = raw.indexOf(marker);
+          const headerStart = first + marker.length + 2;
+          const headerEnd = raw.indexOf(Buffer.from("\r\n\r\n"), headerStart);
+          const dataStart = headerEnd + 4;
+          const dataEnd = raw.lastIndexOf(Buffer.concat([Buffer.from("\r\n"), marker]));
+          if (first !== 0 || raw.subarray(first + marker.length, first + marker.length + 2).toString() !== "\r\n" || headerEnd < 0 || dataEnd < 0) throw Error();
+          const header = raw.subarray(headerStart, headerEnd).toString("latin1");
+          const disposition = header.match(/^content-disposition:\s*form-data;\s*name="file";\s*filename="([^"]*)"\s*$/im);
+          if (!disposition) throw Error();
+          const suffix = raw.subarray(dataEnd + 2 + marker.length).toString("latin1");
+          if (!suffix.startsWith("--") || suffix.slice(2).trim() !== "") throw Error();
+          const file = raw.subarray(dataStart, dataEnd);
+          if (file.length > IMPORT_UPLOAD_MAX_BYTES) { const error = new Error("上传内容过大或读取失败"); error.statusCode = 413; throw error; }
+          resolve({ filename: disposition[1], data: file });
+        } catch (error) { reject(error.statusCode ? error : Object.assign(new Error("上传内容读取失败"), { statusCode: 400 })); }
+      });
+      req.on("error", reject);
+    });
+  }
 
 export class BodyTooLargeError extends Error {
   constructor() {
@@ -3738,6 +3786,21 @@ export function createPanelRouter({
       return sendJson(res, 403, { ok: false, error: "csrf" });
     }
 
+    if (method === "POST" && path === "/panel/api/data/import-upload") {
+      try {
+        const { filename, data } = await readMultipartUpload(req);
+        sweepImportUploads();
+        if (!/\.zip$/i.test(filename)) return sendJson(res, 400, { ok: false, error: "unsupported file type" });
+        mkdirSync(IMPORT_UPLOAD_DIR, { recursive: true });
+        const id = randomUUID();
+        const safeName = String(filename).split(/[\\/]/).pop().replace(/[^a-zA-Z0-9._-]/g, "_").slice(-120) || "bundle.zip";
+        const target = join(IMPORT_UPLOAD_DIR, `${id}-${safeName}`);
+        writeFileSync(target, data, { flag: "wx", mode: 0o600 });
+        importUploads.set(id, { path: target, createdAt: Date.now() });
+        return sendJson(res, 200, { ok: true, zipPath: target, uploadId: id });
+      } catch (err) { return sendJson(res, err.statusCode ?? 500, { ok: false, error: err.message }); }
+    }
+
     // The panel page is served to any loopback peer. No login box. Reads and
     // writes alike must carry a loopback Host (gate above) — loopback binding
     // plus a loopback Host header together close the browser DNS-rebinding
@@ -4846,6 +4909,7 @@ export function createPanelRouter({
               ? await pickFolderFn({ base, title: "选择导出包的保存位置" })
               : await pickFileFn({ base, title: "选择要导入的 anyswitch 导出包" });
             if (picked.cancelled) return sendJson(res, 200, { ok: true, cancelled: true });
+            if (!exporting && body?.pickOnly === true && /\.zip$/i.test(picked.path)) pickedImportPaths.set(picked.path, Date.now());
             // pickOnly：只选路径不执行。系统选择器悬停期间前端不亮进行时文案——
             // 那是用户在选择，不是服务端在干活；执行走 /export 与 /import-preview，
             // 进行时文案随执行请求亮起。
@@ -4859,16 +4923,31 @@ export function createPanelRouter({
             const result = await svc.exportBundle({ targetDir: requireString(body.targetDir, "targetDir"), favorites: Array.isArray(body.favorites) ? body.favorites : [] });
             return sendJson(res, 200, { ok: result.ok !== false, ...result });
           }
+
+          if (path === "/panel/api/data/import-upload-cleanup") {
+            cleanupImportUpload(typeof body.uploadId === "string" ? body.uploadId : "");
+            return sendJson(res, 200, { ok: true });
+          }
           if (path === "/panel/api/data/import-preview") {
-            const result = await svc.previewBundle(requireString(body.zipPath, "zipPath"));
-            return sendJson(res, 200, { ok: result.ok !== false, ...result });
+            const zipPath = requireString(body.zipPath, "zipPath");
+            const uploadId = typeof body.uploadId === "string" ? body.uploadId : "";
+            const upload = uploadId ? importUploads.get(uploadId) : null;
+            const pickedAt = pickedImportPaths.get(zipPath);
+            if (upload && Date.now() - upload.createdAt > 60 * 60 * 1000) { cleanupImportUpload(uploadId); return sendJson(res, 400, { ok: false, error: "invalid import source" }); }
+            if (pickedAt && Date.now() - pickedAt > 60 * 60 * 1000) { pickedImportPaths.delete(zipPath); return sendJson(res, 400, { ok: false, error: "invalid import source" }); }
+            if (!(upload && upload.path === zipPath) && !pickedAt) return sendJson(res, 400, { ok: false, error: "invalid import source" });
+            sweepImportUploads();
+            if (pickedAt) pickedImportPaths.delete(zipPath);
+            const result = await svc.previewBundle(zipPath);
+            return sendJson(res, 200, { ok: result.ok !== false, uploadId: upload ? uploadId : null, ...result });
           }
           if (path === "/panel/api/data/import-apply") {
-            const result = await svc.applyBundle({
+            let result;
+            try { result = await svc.applyBundle({
               token: requireString(body.token, "token"),
               skillsMode: typeof body.skillsMode === "string" ? body.skillsMode : undefined,
               skillsTarget: typeof body.skillsTarget === "string" ? body.skillsTarget.trim() : undefined,
-            });
+            }); } finally { cleanupImportUpload(typeof body.uploadId === "string" ? body.uploadId : ""); }
             return sendJson(res, 200, { ok: result.ok !== false, ...result });
           }
         } catch (err) {
