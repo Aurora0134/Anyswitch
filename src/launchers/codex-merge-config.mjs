@@ -5,11 +5,20 @@
 //
 // Same pure-text surgery family as kimi-merge-config.mjs: no TOML parser, the
 // managed block is regenerated wholesale on every merge and marked with
-// comment markers, and because the desktop app rewrites config.toml itself and
-// drops every comment line (the kimi :113-121 incident, same disease), any
-// [model_providers.anyswitch-*] table found outside the markers is stripped as
-// a stale leftover before the fresh block is appended — that is what keeps a
-// rewrite from producing duplicate TOML table declarations.
+// comment markers. Codex's own config writer preserves the markers but appends
+// its new tables at the document end, where the MANAGED_END comment
+// re-serializes as trailing decor — so codex-owned tables drift INSIDE the
+// marker span, and any [model_providers.anyswitch-*] table found outside the
+// markers is a stale leftover of a comment-dropping rewrite (the kimi
+// :113-121 disease). The strip is content-aware for both shapes: only our
+// provider tables and the header-zone comment band are deleted from the span,
+// foreign tables inside it are relocated after the fresh block (see
+// stripManagedBlockWithSalvage), and unmarked leftovers outside it are
+// stripped before the block is appended — no duplicate TOML table
+// declarations, and no codex-owned settings lost either way. One legacy
+// exception lives in the span walk: a [features] table inside the markers is
+// the memories gate an earlier sync's block declared, and the wholesale
+// regeneration is what retires it.
 //
 // Auth header is a literal: the desktop GUI never sees the launcher's env, so
 // env_key would be an unrecoverable hard failure there. env_http_headers only
@@ -69,6 +78,11 @@ import { fallbackContextWindow } from "../catalog/context-fallback.mjs";
 const SIDECAR_FILENAME = "codex-sidecar.json";
 export const MANAGED_BEGIN = "# >>> anyswitch-managed-codex (managed by Anyswitch; do not edit) >>>";
 export const MANAGED_END = "# <<< anyswitch-managed-codex <<<";
+// A table header under the managed [model_providers] namespace — quoted or
+// bare, including serializer-expanded sub-tables like
+// [model_providers.anyswitch-x.http_headers]. Shared by the span walk and the
+// unmarked-leftover strip so the two can never disagree about what is ours.
+const MANAGED_TABLE_HEADER_RE = /^model_providers\."?anyswitch-/;
 // relay 认这个端点时用的 id（须与 store-schema 的 ROUTING_ENDPOINT_IDS 成员一致，
 // relay 侧按 x-agent-id 同一条白名单校验）。
 const CODEX_AGENT_ID = "codex";
@@ -392,7 +406,7 @@ export function stripManagedTables(text) {
     const header = line.match(/^\s*\[([^\]]*)\]/);
     if (header) {
       const name = header[1];
-      inManagedTable = /^model_providers\."?anyswitch-/.test(name);
+      inManagedTable = MANAGED_TABLE_HEADER_RE.test(name);
       if (inManagedTable) continue;
     }
     if (!inManagedTable) out.push(line);
@@ -400,9 +414,51 @@ export function stripManagedTables(text) {
   return out.join("\n").replace(/\s+$/, "") + (text.length ? "\n" : "");
 }
 
-export function stripManagedBlock(text) {
+// Foreign-table salvage for the managed span. Codex's config writer appends
+// new tables at the document end, and the MANAGED_END comment re-serializes
+// as the document's trailing decor — after every table codex ever adds. Each
+// appended table therefore lands BETWEEN the markers, and a whole-span delete
+// would wipe the app's own settings on the next sync (observed with
+// marketplaces/plugins/windows/mcp_servers/desktop tables). The span is
+// walked table by table instead: our provider tables, the header-zone comment
+// band (everything before the first table header), and the [features] gate an
+// earlier sync's managed block declared there are dropped — that gate is the
+// one managed shape the wholesale regeneration must keep retiring; any other
+// complete table is foreign and reported for relocation. Bare key lines
+// before the first table header are dropped too: they cannot be re-attached
+// after the block (a top-level key after any table header is invalid TOML),
+// and codex never writes them there — the only producer of that shape is hand
+// editing inside the do-not-edit zone.
+const LEGACY_GATE_TABLE_RE = /^(?:"?features"?)(?:\.|$)/;
+
+function salvageManagedSpan(span) {
+  const lines = span.split(/\r?\n/);
+  const salvage = [];
+  let sawTable = false;
+  let inOursTable = false;
+  for (const line of lines) {
+    if (/^\s*$/.test(line)) continue;
+    const header = line.match(/^\s*\[([^\]]*)\]/);
+    if (header) {
+      sawTable = true;
+      inOursTable = MANAGED_TABLE_HEADER_RE.test(header[1]) || LEGACY_GATE_TABLE_RE.test(header[1]);
+      if (!inOursTable) salvage.push(line);
+      continue;
+    }
+    if (!sawTable) continue; // header zone: our comment band
+    if (!inOursTable) salvage.push(line);
+  }
+  return salvage.join("\n");
+}
+
+// Strip the managed block, reporting foreign content that had drifted inside
+// the span so the caller can relocate it instead of losing it. `text` is the
+// config with the whole marker span removed (the exact output the
+// pre-salvage stripManagedBlock produced); `salvage` is the foreign tables
+// that must be re-attached after the fresh block.
+export function stripManagedBlockWithSalvage(text) {
   const begin = text.indexOf(MANAGED_BEGIN);
-  if (begin === -1) return text.replace(/\s+$/, "") + (text.length ? "\n" : "");
+  if (begin === -1) return { text: text.replace(/\s+$/, "") + (text.length ? "\n" : ""), salvage: "" };
   const end = text.indexOf(MANAGED_END, begin);
   if (end === -1) {
     const err = new Error("refusing to overwrite codex config.toml with a truncated Anyswitch managed block");
@@ -411,10 +467,18 @@ export function stripManagedBlock(text) {
   }
   const before = text.slice(0, begin).replace(/\s+$/, "");
   const after = text.slice(end + MANAGED_END.length).replace(/^\s+/, "");
+  const salvage = salvageManagedSpan(text.slice(begin + MANAGED_BEGIN.length, end));
   const parts = [];
   if (before) parts.push(before);
   if (after) parts.push(after);
-  return parts.length ? parts.join("\n\n") + "\n" : "";
+  const stripped = parts.length ? parts.join("\n\n") + "\n" : "";
+  return { text: stripped, salvage };
+}
+
+// String view over the salvage-aware core for callers that only need the span
+// removed (uninstall sweeps, byok import).
+export function stripManagedBlock(text) {
+  return stripManagedBlockWithSalvage(text).text;
 }
 
 // Legacy migration: the pre-integration manual config pairs a top-level
@@ -524,7 +588,8 @@ function collapseTopLevelBlankRun(text) {
 }
 
 export function mergeCodexConfigToml(existingText, managedProviders, port, token, autoChannel = null, catalogTemplate = null, effortCatalog = null) {
-  const preserved = dropLegacyKeys(stripManagedTables(stripManagedBlock(existingText ?? "")));
+  const { text: stripped, salvage } = stripManagedBlockWithSalvage(existingText ?? "");
+  const preserved = dropLegacyKeys(stripManagedTables(stripped));
   // The managed block is regenerated wholesale on every merge, so appending
   // the virtual auto-routing channel here is also its whole cleanup story:
   // once the endpoint's chain is deleted, autoChannel derives as null and the
@@ -550,7 +615,12 @@ export function mergeCodexConfigToml(existingText, managedProviders, port, token
     catalogPointer = "ours";
   }
   const trimmedHead = head.replace(/\s+$/, "");
-  const merged = trimmedHead ? `${trimmedHead}\n\n${managedText}` : managedText;
+  let merged = trimmedHead ? `${trimmedHead}\n\n${managedText}` : managedText;
+  // Relocated foreign tables re-attach after the fresh block: anything ahead
+  // of it would only be captured again, because the block always re-appends
+  // at EOF. From the next merge on they live in the head, ahead of the block
+  // — a one-time layout flip, byte-stable thereafter.
+  if (salvage) merged = `${merged.replace(/\s+$/, "")}\n\n${salvage}\n`;
   const protectedText = protectModelKey(protectModelProvider(merged, managed, aggregateKey), catalogModels, catalogPointer);
   return { text: protectedText, managed, catalogModels, catalogPointer, effortCatalog };
 }

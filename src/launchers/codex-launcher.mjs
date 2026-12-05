@@ -100,6 +100,11 @@ export function buildCodexLauncherEnv({ instanceId = buildInstanceId(), base = {
   return env;
 }
 
+// Leading codex arguments that make the invocation a pure query: codex answers
+// them from its own binary and exits. See runCodexLauncher for why these skip
+// the relay and the config sync entirely.
+const INFO_ONLY_ARGS = new Set(["--version", "-V", "--help", "-h"]);
+
 export async function runCodexLauncher({
   startRelay,
   spawnCodex,
@@ -120,6 +125,15 @@ export async function runCodexLauncher({
     if (typeof dep !== "function") {
       throw new TypeError(`runCodexLauncher requires ${name} to be a function`);
     }
+  }
+
+  // Informational invocations never reach a model call: no relay to borrow, no
+  // config to sync. Every sync is a write to ~/.codex/config.toml, and a
+  // version or help query has no business rewriting it. Only the leading
+  // argument counts — anything else (exec, the TUI, subcommands) keeps the
+  // full launch path.
+  if (INFO_ONLY_ARGS.has(codexArgs[0])) {
+    return await spawnCodex({ env: buildNativeLauncherEnv({ base }), args: codexArgs });
   }
 
   // Relay acquisition with a native fallback: codex has no resident-probe
