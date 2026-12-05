@@ -3718,15 +3718,18 @@ async function api(method, path, body, signal) {
     async function runExport() {
       if (busy) return;
       setBusy(true);
-      showCardLine(exportStatus, "busy", "正在打包…");
-      showMeta(exportMeta, "");
+      // 先只选位置：系统选择器悬停期间不亮进行时文案——选择中不是打包中。
       try {
-        const result = await request("POST", "/api/data/export-pick", {});
-        if (result.cancelled) {
+        const picked = await request("POST", "/api/data/export-pick", { pickOnly: true });
+        if (picked.cancelled) {
           showCardLine(exportStatus, "", "未选择导出位置");
           resultLanded();
           return;
         }
+        // 位置已定，打包从这里才开始：进行时文案随执行请求亮起。
+        showCardLine(exportStatus, "busy", "正在打包…");
+        showMeta(exportMeta, "");
+        const result = await request("POST", "/api/data/export", { targetDir: picked.pickedPath });
         const skipped = (result.skippedCredentials ?? []).length;
         showCardLine(exportStatus, "ok", `已导出 ${baseName(result.path)}`);
         showMeta(exportMeta, `${countsText(result.counts)}${skipped ? ` · ${skipped} 个密钥未取到` : ""}`);
@@ -3798,15 +3801,18 @@ async function api(method, path, body, signal) {
     async function runPick() {
       if (busy) return;
       setBusy(true);
-      showCardLine(summaryLine, "busy", "正在读取包内容…");
-      showMeta(importMeta, "");
+      // 先只选文件：系统选择器悬停期间不亮进行时文案——选择中不是读取中。
       try {
-        const result = await request("POST", "/api/data/import-pick", {});
-        if (result.cancelled) {
+        const picked = await request("POST", "/api/data/import-pick", { pickOnly: true });
+        if (picked.cancelled) {
           showCardLine(summaryLine, "", "未选择配置包");
           resultLanded();
           return;
         }
+        // 文件已定，读取从这里才开始：进行时文案随预览请求亮起。
+        showCardLine(summaryLine, "busy", "正在读取包内容…");
+        showMeta(importMeta, "");
+        const result = await request("POST", "/api/data/import-preview", { zipPath: picked.pickedPath });
         showCardLine(summaryLine, "", initial.import);
         showPreview(result);
       } catch (err) {

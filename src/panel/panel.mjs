@@ -4846,6 +4846,10 @@ export function createPanelRouter({
               ? await pickFolderFn({ base, title: "选择导出包的保存位置" })
               : await pickFileFn({ base, title: "选择要导入的 anyswitch 导出包" });
             if (picked.cancelled) return sendJson(res, 200, { ok: true, cancelled: true });
+            // pickOnly：只选路径不执行。系统选择器悬停期间前端不亮进行时文案——
+            // 那是用户在选择，不是服务端在干活；执行走 /export 与 /import-preview，
+            // 进行时文案随执行请求亮起。
+            if (body?.pickOnly === true) return sendJson(res, 200, { ok: true, cancelled: false, pickedPath: picked.path });
             const result = exporting
               ? await svc.exportBundle({ targetDir: picked.path })
               : await svc.previewBundle(picked.path);
