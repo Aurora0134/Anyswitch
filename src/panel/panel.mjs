@@ -4851,12 +4851,12 @@ export function createPanelRouter({
             // 进行时文案随执行请求亮起。
             if (body?.pickOnly === true) return sendJson(res, 200, { ok: true, cancelled: false, pickedPath: picked.path });
             const result = exporting
-              ? await svc.exportBundle({ targetDir: picked.path })
+              ? await svc.exportBundle({ targetDir: picked.path, favorites: Array.isArray(body.favorites) ? body.favorites : [] })
               : await svc.previewBundle(picked.path);
             return sendJson(res, 200, { ok: result.ok !== false, pickedPath: picked.path, ...result });
           }
           if (path === "/panel/api/data/export") {
-            const result = await svc.exportBundle({ targetDir: requireString(body.targetDir, "targetDir") });
+            const result = await svc.exportBundle({ targetDir: requireString(body.targetDir, "targetDir"), favorites: Array.isArray(body.favorites) ? body.favorites : [] });
             return sendJson(res, 200, { ok: result.ok !== false, ...result });
           }
           if (path === "/panel/api/data/import-preview") {

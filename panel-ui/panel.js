@@ -3729,7 +3729,7 @@ async function api(method, path, body, signal) {
         // 位置已定，打包从这里才开始：进行时文案随执行请求亮起。
         showCardLine(exportStatus, "busy", "正在打包…");
         showMeta(exportMeta, "");
-        const result = await request("POST", "/api/data/export", { targetDir: picked.pickedPath });
+        const result = await request("POST", "/api/data/export", { targetDir: picked.pickedPath, favorites: [...skillsFavorites] });
         const skipped = (result.skippedCredentials ?? []).length;
         showCardLine(exportStatus, "ok", `已导出 ${baseName(result.path)}`);
         showMeta(exportMeta, `${countsText(result.counts)}${skipped ? ` · ${skipped} 个密钥未取到` : ""}`);
@@ -3884,6 +3884,11 @@ async function api(method, path, body, signal) {
         const result = await request("POST", "/api/data/import-apply", { token: usedTicket, ...decision });
         // Skills 落点结果如实进明细：落到哪、主仓库指向动没动、没导是为什么。
         const applied = result.applied ?? {};
+        if (Array.isArray(result.favorites) && result.favoritesRepoPath) {
+          const { buckets } = loadFavoriteBuckets();
+          buckets[result.favoritesRepoPath] = [...new Set([...(Array.isArray(buckets[result.favoritesRepoPath]) ? buckets[result.favoritesRepoPath] : []), ...result.favorites])];
+          try { localStorage.setItem("skills-favorites-v2", JSON.stringify(buckets)); } catch {}
+        }
         let summary = `导入完成 · 备份号 ${result.backupId}`;
         const metaParts = [countsText(result.counts)];
         if (applied.skills) {
