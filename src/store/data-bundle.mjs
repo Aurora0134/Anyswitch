@@ -210,10 +210,10 @@ export function createDataBundleService({
     return mkdtempSync(join(tmpdir(), `anyswitch-${reason}-`));
   }
 
-  function issueTicket(dir, summary, credentialEntries) {
+  function issueTicket(dir, summary, credentialEntries, favorites) {
     sweepExpiredTickets();
     const token = `t${tickets.size + 1}-${now().toString(36)}`;
-    tickets.set(token, { dir, summary, credentialEntries, expiresAt: now() + TICKET_TTL_MS });
+    tickets.set(token, { dir, summary, credentialEntries, favorites, expiresAt: now() + TICKET_TTL_MS });
     return token;
   }
 
@@ -241,7 +241,7 @@ export function createDataBundleService({
   }
 
   // ── 导出 ─────────────────────────────────────────────────
-  async function exportBundle({ targetDir }) {
+  async function exportBundle({ targetDir, favorites = [] }) {
     if (!targetDir || !existsSync(targetDir) || !statSync(targetDir).isDirectory()) {
       return { ok: false, error: "导出目录不存在，请重新选择" };
     }
@@ -271,6 +271,8 @@ export function createDataBundleService({
       if (promptsText !== null) writeFileSync(join(staging, "prompts.json"), promptsText, "utf8");
       const skillsJsonText = readTextIfExists(skillsConfigPath(base));
       if (skillsJsonText !== null) writeFileSync(join(staging, "skills.json"), skillsJsonText, "utf8");
+      const favoritePaths = Array.isArray(favorites) ? favorites.filter((value) => typeof value === "string") : [];
+      writeFileSync(join(staging, "favorites.json"), JSON.stringify(favoritePaths, null, 2) + "\n", "utf8");
 
       const skillsSource = skillsConfigFn()?.repoPath || null;
       const skillDirs = topLevelDirs(skillsSource);
@@ -380,13 +382,14 @@ export function createDataBundleService({
       // 解包一落地，明文密钥就在 %TEMP% 里了。读进票据内存、把盘上这份立刻删掉：
       // 用户看完摘要放弃导入时，Temp 里剩下的只是渠道、预设这些不含密钥的部分。
       const credentialEntries = liftCredentialsOut(staging);
-      const token = issueTicket(staging, checked.summary, credentialEntries);
+      const token = issueTicket(staging, checked.summary, credentialEntries, checked.favorites);
       // 落点选择的两个候选在预览时给界面：本机已配的仓库（可能为空）与未配仓库
       // 时的默认落点。包里记录的导出机原路径只作摘要信息展示，不再是落点候选。
       return {
         ok: true,
         token,
         ...checked.summary,
+        favorites: checked.favorites,
         skillsRepoPath: skillsConfigFn()?.repoPath ?? null,
         skillsDefaultPath: join(homeDir, ".agents", "skills"),
       };
@@ -443,6 +446,17 @@ export function createDataBundleService({
       }
     }
     const skillDirs = topLevelDirs(join(dir, SKILLS_DIR_NAME));
+    let favorites = [];
+    const favoritesText = readTextIfExists(join(dir, "favorites.json"));
+    if (favoritesText !== null) {
+      try {
+        const parsedFavorites = JSON.parse(favoritesText);
+        if (!Array.isArray(parsedFavorites) || parsedFavorites.some((value) => typeof value !== "string")) throw new Error("invalid favorites");
+        favorites = [...new Set(parsedFavorites)];
+      } catch {
+        favorites = [];
+      }
+    }
     const promptsText = readTextIfExists(join(dir, "prompts.json"));
     return {
       ok: true,
@@ -450,6 +464,7 @@ export function createDataBundleService({
       // 就要拿包内凭据集合）；只在本模块内部消费，不进对界面/面板的返回值。
       store: parsedStore,
       credentialEntries: credentials.entries,
+      favorites,
       summary: {
         createdAt: manifest.createdAt ?? null,
         sourceComputer: manifest.source?.computerName ?? null,
@@ -539,6 +554,7 @@ export function createDataBundleService({
       // 不能让异常穿透路由落 500、用户对盘上已有的安全备份一无所知。
       try {
         const applied = { store: true, settings: false, prompts: false, skills: false, credentials: 0, credentialFailures: [] };
+        let favoritesRepoPath = null;
         const settingsText = readTextIfExists(join(dir, "settings.json"));
         if (settingsText !== null) {
           atomicWriteFile(settingsPath, settingsText);
@@ -598,6 +614,8 @@ export function createDataBundleService({
               } else {
                 applied.skillsRepoChanged = false;
               }
+              const currentRepo = skillsConfigFn()?.repoPath || null;
+              if (currentRepo && currentRepo === target) favoritesRepoPath = currentRepo;
             } catch (error) {
               applied.skills = false;
               applied.skillsSkippedReason = `Skills 落盘未完成：${error.message}`;
@@ -605,7 +623,7 @@ export function createDataBundleService({
           }
         }
 
-        return { ok: true, backupId, backupDir, applied, counts: got.ticket.summary.counts };
+        return { ok: true, backupId, backupDir, applied, counts: got.ticket.summary.counts, favorites: favoritesRepoPath ? (got.ticket.favorites ?? checked.favorites ?? []) : [], favoritesRepoPath };
       } catch (error) {
         return {
           ok: false,
