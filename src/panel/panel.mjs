@@ -18,11 +18,11 @@
 // routes. Credentials are never echoed. The relay Bearer token still guards
 // /v1/* and /openai/* and is not pasted into the browser.
 
-import { mkdirSync, readFileSync, statSync, existsSync } from "node:fs";
-import { spawn } from "node:child_process";
+import { mkdirSync, readFileSync, statSync, lstatSync, readdirSync, existsSync, chmodSync, unlinkSync, createWriteStream } from "node:fs";
+import { spawn, execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { homedir, tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadStore, storePaths as defaultStorePaths } from "../store/store-io.mjs";
 import { enableAutostart, disableAutostart, isAutostartEnabled } from "../ops/autostart.mjs";
@@ -130,6 +130,206 @@ const LOG_PAGE_SIZES = [20, 50, 100];
 // BodyTooLargeError in server.mjs / openai-server.mjs,
 // defined locally so the panel does not drag in the relay's dep chain.
 const MAX_BODY_BYTES = 1024 * 1024;
+const IMPORT_UPLOAD_MAX_BYTES = 256 * 1024 * 1024;
+const IMPORT_UPLOAD_DIR = join(tmpdir(), "anyswitch-import-uploads");
+const IMPORT_UPLOAD_TTL_MS = 60 * 60 * 1000;
+const IMPORT_UPLOAD_FILENAME = /^([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})-bundle\.zip$/;
+const IMPORT_UPLOAD_MAX_BODY_BYTES = IMPORT_UPLOAD_MAX_BYTES + 1024 * 1024;
+const IMPORT_UPLOAD_DIR_OPTIONS = { recursive: true, mode: 0o700 };
+const importUploads = new Map();
+const activeImportUploads = new Set();
+const pickedImportPaths = new Map();
+const pickedImportSourcePaths = new Set();
+const importUploadPathKey = (target) => { const absolute = resolve(String(target)); return process.platform === "win32" ? absolute.toLowerCase() : absolute; };
+function cleanupImportUpload(id) { const item = importUploads.get(id); if (!item) return; importUploads.delete(id); if (pickedImportSourcePaths.has(importUploadPathKey(item.path))) return; try { unlinkSync(item.path); } catch {} }
+function sweepImportUploads() {
+  const now = Date.now();
+  for (const [id, item] of importUploads) if (now - item.createdAt > IMPORT_UPLOAD_TTL_MS) cleanupImportUpload(id);
+  for (const [target, createdAt] of pickedImportPaths) if (now - createdAt > IMPORT_UPLOAD_TTL_MS) pickedImportPaths.delete(target);
+  let entries;
+  try {
+    if (!lstatSync(IMPORT_UPLOAD_DIR).isDirectory()) return;
+    entries = readdirSync(IMPORT_UPLOAD_DIR, { withFileTypes: true });
+  } catch { return; }
+  for (const entry of entries) {
+    if (!entry.isFile()) continue;
+    const match = IMPORT_UPLOAD_FILENAME.exec(entry.name);
+    if (!match || activeImportUploads.has(match[1]) || importUploads.has(match[1])) continue;
+    const target = join(IMPORT_UPLOAD_DIR, entry.name);
+    if (pickedImportSourcePaths.has(importUploadPathKey(target))) continue;
+    try {
+      const info = lstatSync(target);
+      if (info.isFile() && now - info.mtimeMs > IMPORT_UPLOAD_TTL_MS) unlinkSync(target);
+    } catch {}
+  }
+}
+let hardenedImportUploadDir = null;
+function ensureImportUploadDir() {
+  try {
+    mkdirSync(IMPORT_UPLOAD_DIR, IMPORT_UPLOAD_DIR_OPTIONS);
+    const dir = lstatSync(IMPORT_UPLOAD_DIR, { bigint: true });
+    if (!dir.isDirectory()) throw new Error("import upload path is not a directory");
+    if (process.platform !== "win32") {
+      chmodSync(IMPORT_UPLOAD_DIR, 0o700);
+      return;
+    }
+    if (hardenedImportUploadDir?.dev === dir.dev && hardenedImportUploadDir.ino === dir.ino) return;
+    const options = { encoding: "utf8", windowsHide: true, stdio: ["ignore", "pipe", "pipe"] };
+    const sid = execFileSync("whoami.exe", ["/user", "/fo", "csv", "/nh"], options).match(/"(S-1-[0-9-]+)"/)?.[1];
+    if (!sid) throw new Error("current user SID unavailable");
+    // Harden the directory itself. New uploads inherit its ACL. Grant before disabling inheritance.
+    execFileSync("icacls.exe", [IMPORT_UPLOAD_DIR, "/reset"], options);
+    execFileSync("icacls.exe", [IMPORT_UPLOAD_DIR, "/grant:r", `*${sid}:(OI)(CI)F`], options);
+    execFileSync("icacls.exe", [IMPORT_UPLOAD_DIR, "/inheritance:r"], options);
+    hardenedImportUploadDir = { dev: dir.dev, ino: dir.ino };
+  } catch (error) {
+    throw new Error("无法保护临时导入目录", { cause: error });
+  }
+}
+sweepImportUploads();
+const importUploadSweepTimer = setInterval(sweepImportUploads, 10 * 60 * 1000);
+importUploadSweepTimer.unref?.();
+function readMultipartUpload(req, target) {
+  return new Promise((resolve, reject) => {
+    const type = String(req.headers["content-type"] || "");
+    const boundaryMatch = type.match(/boundary=(?:"([^"]+)"|([^;]+))/i);
+    const boundary = boundaryMatch && (boundaryMatch[1] || boundaryMatch[2]).trim();
+    if (!/^multipart\/form-data/i.test(type) || !boundary || boundary.length > 200 || !/^[0-9a-z'()+_,.\/:=?-]+$/i.test(boundary)) {
+      const error = new Error("需要表单上传内容"); error.statusCode = 400; reject(error); return;
+    }
+    const marker = Buffer.from("--" + boundary);
+    const delimiter = Buffer.concat([Buffer.from("\r\n"), marker]);
+    let state = "first-boundary";
+    let buffer = Buffer.alloc(0);
+    let fileStream = null;
+    let createdFile = false;
+    let fileBytes = 0;
+    let totalBytes = 0;
+    let filename = "";
+    let settled = false;
+    let streamError = null;
+    let inFlightConsume = Promise.resolve();
+    const fail = (error) => {
+      if (settled) return;
+      settled = true;
+      req.pause();
+      const finishFailure = () => {
+        if (createdFile && !pickedImportSourcePaths.has(importUploadPathKey(target))) { try { unlinkSync(target); } catch {} }
+        reject(error.statusCode ? error : Object.assign(new Error("上传内容读取失败"), { statusCode: 400 }));
+      };
+      if (fileStream && !fileStream.closed) { fileStream.once("close", finishFailure); fileStream.destroy(); }
+      else finishFailure();
+    };
+    const openFile = () => {
+      if (!fileStream) {
+        fileStream = createWriteStream(target, { flags: "wx", mode: 0o600 });
+        fileStream.once("open", () => { createdFile = true; });
+        fileStream.on("error", (error) => { streamError = error; fail(error); });
+      }
+      return fileStream;
+    };
+    const writePart = (bytes) => {
+      if (!bytes.length) return;
+      fileBytes += bytes.length;
+      if (fileBytes > IMPORT_UPLOAD_MAX_BYTES) { const error = new Error("上传内容过大或读取失败"); error.statusCode = 413; throw error; }
+      const stream = openFile();
+      if (!stream.write(bytes)) return new Promise((resolveWrite, rejectWrite) => {
+        const cleanup = () => {
+          stream.off("drain", onDrain);
+          stream.off("error", onError);
+          stream.off("close", onClose);
+        };
+        const onDrain = () => { cleanup(); resolveWrite(); };
+        const onError = (error) => { cleanup(); rejectWrite(error); };
+        const onClose = () => onError(new Error("upload file stream closed before drain"));
+        stream.once("drain", onDrain);
+        stream.once("error", onError);
+        stream.once("close", onClose);
+      });
+    };
+    const consume = async (chunk, final = false) => {
+      if (chunk.length) buffer = buffer.length ? Buffer.concat([buffer, chunk]) : chunk;
+      let again = true;
+      while (again) {
+        again = false;
+        if (state === "first-boundary") {
+          const at = buffer.indexOf(marker);
+          if (at < 0) { if (buffer.length > marker.length + 2) throw Error(); return; }
+          if (at !== 0) throw Error();
+          if (buffer.length < marker.length + 2) return;
+          if (buffer.subarray(marker.length, marker.length + 2).toString() !== "\r\n") throw Error();
+          buffer = buffer.subarray(marker.length + 2); state = "headers"; again = true;
+        } else if (state === "headers") {
+          const end = buffer.indexOf(Buffer.from("\r\n\r\n"));
+          if (end < 0) { if (buffer.length > 16 * 1024) throw Error(); return; }
+          const headers = buffer.subarray(0, end).toString("latin1").split("\r\n");
+          if (headers.length !== 2) throw Error();
+          const disposition = headers[0].match(/^content-disposition:\s*form-data;\s*name="file";\s*filename="([^"]*)"\s*$/i);
+          if (!disposition || !/^content-type:\s*[^\r\n]+$/i.test(headers[1])) throw Error();
+          filename = disposition[1];
+          if (!filename) throw Error();
+          if (!/\.zip$/i.test(filename)) { const error = new Error("unsupported file type"); error.statusCode = 400; throw error; }
+          openFile();
+          buffer = buffer.subarray(end + 4); state = "file"; again = true;
+        } else if (state === "file") {
+          const at = buffer.indexOf(delimiter);
+          if (at < 0) {
+            const keep = delimiter.length + 2;
+            if (buffer.length > keep) { await writePart(buffer.subarray(0, buffer.length - keep)); buffer = buffer.subarray(buffer.length - keep); }
+            return;
+          }
+          const suffixAt = at + delimiter.length;
+          if (buffer.length < suffixAt + 2) {
+            if (at) { await writePart(buffer.subarray(0, at)); buffer = buffer.subarray(at); }
+            return;
+          }
+          const suffix = buffer.subarray(suffixAt, suffixAt + 2).toString();
+          if (suffix === "\r\n") throw Error();
+          if (suffix !== "--") {
+            await writePart(buffer.subarray(0, suffixAt + 1));
+            buffer = buffer.subarray(suffixAt + 1); again = true;
+            continue;
+          }
+          await writePart(buffer.subarray(0, at));
+          buffer = buffer.subarray(suffixAt + 2); state = "end"; again = true;
+        } else if (state === "end") {
+          if (buffer.length > 2 || (buffer.length > 0 && buffer[0] !== 13) || (buffer.length === 2 && buffer.toString() !== "\r\n")) throw Error();
+          if (buffer.length === 2) { buffer = Buffer.alloc(0); state = "done"; }
+          else if (final && buffer.length === 0) state = "done";
+          return;
+        } else if (state === "done") {
+          if (buffer.length) throw Error();
+          return;
+        }
+      }
+      if (final && state !== "done") throw Error();
+    };
+    req.on("data", (chunk) => {
+      if (settled) return;
+      totalBytes += chunk.length;
+      if (totalBytes > IMPORT_UPLOAD_MAX_BODY_BYTES) {
+        fail(Object.assign(new Error("上传内容过大或读取失败"), { statusCode: 413 }));
+        return;
+      }
+      req.pause();
+      inFlightConsume = consume(chunk);
+      inFlightConsume.then(() => { if (!settled) req.resume(); }).catch((error) => fail(error));
+    });
+    req.on("end", async () => {
+      if (settled) return;
+      try {
+        await inFlightConsume;
+        if (settled) return;
+        await consume(Buffer.alloc(0), true);
+        if (state !== "done" || !fileStream || streamError) throw streamError || Error();
+        fileStream.once("close", () => { if (settled) return; settled = true; resolve({ filename, path: target, size: fileBytes }); });
+        fileStream.end();
+      } catch (error) { fail(error); }
+    });
+    req.on("error", fail);
+    req.on("aborted", () => fail(Object.assign(new Error("上传中断"), { statusCode: 400 })));
+  });
+}
 
 export class BodyTooLargeError extends Error {
   constructor() {
@@ -3738,6 +3938,26 @@ export function createPanelRouter({
       return sendJson(res, 403, { ok: false, error: "csrf" });
     }
 
+    if (method === "POST" && path === "/panel/api/data/import-upload") {
+      const id = randomUUID();
+      const target = join(IMPORT_UPLOAD_DIR, `${id}-bundle.zip`);
+      try {
+        sweepImportUploads();
+        ensureImportUploadDir();
+        activeImportUploads.add(id);
+        const { path: uploadedPath, size } = await readMultipartUpload(req, target);
+        importUploads.set(id, { path: uploadedPath, createdAt: Date.now(), size });
+        return sendJson(res, 200, { ok: true, zipPath: uploadedPath, uploadId: id });
+      } catch (err) {
+        // Flush the rejection before closing an unfinished request, without draining the body.
+        req.pause();
+        res.once("finish", () => { if (!req.complete) req.destroy(); });
+        return sendJson(res, err.statusCode ?? 500, { ok: false, error: err.message }, { connection: "close" });
+      } finally {
+        activeImportUploads.delete(id);
+      }
+    }
+
     // The panel page is served to any loopback peer. No login box. Reads and
     // writes alike must carry a loopback Host (gate above) — loopback binding
     // plus a loopback Host header together close the browser DNS-rebinding
@@ -4846,6 +5066,10 @@ export function createPanelRouter({
               ? await pickFolderFn({ base, title: "选择导出包的保存位置" })
               : await pickFileFn({ base, title: "选择要导入的 anyswitch 导出包" });
             if (picked.cancelled) return sendJson(res, 200, { ok: true, cancelled: true });
+            if (!exporting) {
+              pickedImportSourcePaths.add(importUploadPathKey(picked.path));
+              if (body?.pickOnly === true && /\.zip$/i.test(picked.path)) pickedImportPaths.set(picked.path, Date.now());
+            }
             // pickOnly：只选路径不执行。系统选择器悬停期间前端不亮进行时文案——
             // 那是用户在选择，不是服务端在干活；执行走 /export 与 /import-preview，
             // 进行时文案随执行请求亮起。
@@ -4859,16 +5083,31 @@ export function createPanelRouter({
             const result = await svc.exportBundle({ targetDir: requireString(body.targetDir, "targetDir"), favorites: Array.isArray(body.favorites) ? body.favorites : [] });
             return sendJson(res, 200, { ok: result.ok !== false, ...result });
           }
+
+          if (path === "/panel/api/data/import-upload-cleanup") {
+            cleanupImportUpload(typeof body.uploadId === "string" ? body.uploadId : "");
+            return sendJson(res, 200, { ok: true });
+          }
           if (path === "/panel/api/data/import-preview") {
-            const result = await svc.previewBundle(requireString(body.zipPath, "zipPath"));
-            return sendJson(res, 200, { ok: result.ok !== false, ...result });
+            const zipPath = requireString(body.zipPath, "zipPath");
+            const uploadId = typeof body.uploadId === "string" ? body.uploadId : "";
+            const upload = uploadId ? importUploads.get(uploadId) : null;
+            const pickedAt = pickedImportPaths.get(zipPath);
+            if (upload && Date.now() - upload.createdAt > 60 * 60 * 1000) { cleanupImportUpload(uploadId); return sendJson(res, 400, { ok: false, error: "invalid import source" }); }
+            if (pickedAt && Date.now() - pickedAt > 60 * 60 * 1000) { pickedImportPaths.delete(zipPath); return sendJson(res, 400, { ok: false, error: "invalid import source" }); }
+            if (!(upload && upload.path === zipPath) && !pickedAt) return sendJson(res, 400, { ok: false, error: "invalid import source" });
+            sweepImportUploads();
+            if (pickedAt) pickedImportPaths.delete(zipPath);
+            const result = await svc.previewBundle(zipPath);
+            return sendJson(res, 200, { ok: result.ok !== false, uploadId: upload ? uploadId : null, ...result });
           }
           if (path === "/panel/api/data/import-apply") {
-            const result = await svc.applyBundle({
+            let result;
+            try { result = await svc.applyBundle({
               token: requireString(body.token, "token"),
               skillsMode: typeof body.skillsMode === "string" ? body.skillsMode : undefined,
               skillsTarget: typeof body.skillsTarget === "string" ? body.skillsTarget.trim() : undefined,
-            });
+            }); } finally { cleanupImportUpload(typeof body.uploadId === "string" ? body.uploadId : ""); }
             return sendJson(res, 200, { ok: result.ok !== false, ...result });
           }
         } catch (err) {

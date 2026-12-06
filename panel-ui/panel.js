@@ -127,8 +127,10 @@
 
 async function api(method, path, body, signal) {
     // server also accepts x-apicred-panel from resident processes spawned pre-rename
-    const opts = { method, headers: { "Content-Type": "application/json", "X-AnySwitch-Panel": "1" } };
-    if (body) opts.body = JSON.stringify(body);
+    const headers = { "X-AnySwitch-Panel": "1" };
+    const opts = { method, headers };
+    if (body instanceof FormData) opts.body = body;
+    else { headers["Content-Type"] = "application/json"; if (body) opts.body = JSON.stringify(body); }
     if (signal) opts.signal = signal;
     const res = await fetch(API_BASE + path, opts);
     let data;
@@ -3642,6 +3644,11 @@ async function api(method, path, body, signal) {
     const modalSummary = get("dataImportModalSummary");
     const modalMeta = get("dataImportModalMeta");
     const modalError = get("dataImportModalError");
+    const dropzone = get("dataImportDropzone");
+    const dropTitle = get("dataImportDropTitle");
+    const dropSubtitle = get("dataImportDropSubtitle");
+    const dropFile = get("dataImportDropFile");
+    const reselectBtn = get("dataImportReselect");
     const applyBtn = get("dataImportApplyBtn");
     const repoLine = get("dataSkillsRepoLine");
     const repoLabel = get("dataSkillsRepoLabel");
@@ -3659,6 +3666,10 @@ async function api(method, path, body, signal) {
     let preview = null;
     let customPath = null;
     let busy = false;
+    let uploadId = null;
+    let fileName = "";
+    let dragDepth = 0;
+    let importRequestGeneration = 0;
     // 卡面文本分两种身份，复位规则不同——混为一谈就会出现「成功文案无限期挂着」：
     //   空闲态 = 不占屏。markup 里导出状态行与导入摘要行初始即空且 hidden（用户
     //          裁决「空闲时收掉那一行」），控制器取到的初值就是这份空值。
@@ -3748,9 +3759,13 @@ async function api(method, path, body, signal) {
     // 「备份并导入」单击即落定：内置浏览器里 window.confirm 会卡死，而写入前服务端
     // 本来就会把整份数据备份一遍，红色确认态只是多一步，取消随时可点。
     function openModal() { modal.classList.add("show"); }
+    function openImportModal() { importRequestGeneration++; resetDropzone(); openModal(); }
     // 取消/关闭 = 丢弃这次选择：票据作废（服务端留着等过期扫掉），卡面回初值。
     function closeModal() {
+      importRequestGeneration++;
       modal.classList.remove("show");
+      if (!busy) void cleanupUpload();
+      resetDropzone();
       ticket = null;
       preview = null;
       customPath = null;
@@ -3758,6 +3773,52 @@ async function api(method, path, body, signal) {
       showMeta(importMeta, "");
     }
 
+    function resetDropzone() {
+      dragDepth = 0;
+      dropzone.hidden = false; dropzone.classList.remove("is-error", "is-dragover");
+      dropTitle.textContent = "将配置包拖到此处"; dropSubtitle.textContent = "也可以点击此处选择文件";
+      dropFile.textContent = ""; dropFile.hidden = true; reselectBtn.hidden = true;
+      modalSummary.hidden = true; modalMeta.hidden = true; applyBtn.hidden = true; modalError.hidden = true;
+    }
+    function setDropError(text) {
+      ticket = null; preview = null;
+      void cleanupUpload();
+      resetDropzone(); dropzone.classList.add("is-error"); dropTitle.textContent = text; dropSubtitle.textContent = ""; reselectBtn.hidden = false;
+    }
+    async function cleanupUpload(id = uploadId) {
+      if (!id) return; if (id === uploadId) uploadId = null;
+      try { await request("POST", "/api/data/import-upload-cleanup", { uploadId: id }); } catch {}
+    }
+    function showLoading(name) {
+      dropzone.hidden = false; dropzone.classList.remove("is-error"); dropTitle.textContent = "正在读取配置包…";
+      dropSubtitle.textContent = ""; dropFile.textContent = name || ""; dropFile.hidden = !name; reselectBtn.hidden = true;
+      modalSummary.hidden = true; modalMeta.hidden = true; applyBtn.hidden = true; modalError.hidden = true; openModal();
+    }
+    async function previewPath(zipPath, name, uploaded, generation = importRequestGeneration) {
+      fileName = name || ""; if (uploaded?.uploadId) uploadId = uploaded.uploadId; showLoading(fileName);
+      try {
+        const result = await request("POST", "/api/data/import-preview", { zipPath, uploadId });
+        if (generation !== importRequestGeneration) { if (uploaded?.uploadId) await cleanupUpload(uploaded.uploadId); return; }
+        if (uploaded?.uploadId) uploadId = uploaded.uploadId;
+        showPreview(result);
+      } catch { if (generation === importRequestGeneration) setDropError("配置包未能读取，请重试。"); }
+    }
+    async function handleFile(file) {
+      if (!file || busy) return;
+      if (!/\.zip$/i.test(file.name || "")) { setDropError("请选择 .zip 格式的配置包。"); return; }
+      setBusy(true); const generation = ++importRequestGeneration; showLoading(file.name);
+      try { await cleanupUpload(); if (generation !== importRequestGeneration) return; const form = new FormData(); form.append("file", file, file.name); const uploaded = await request("POST", "/api/data/import-upload", form);
+        if (generation !== importRequestGeneration) { await cleanupUpload(uploaded.uploadId); return; }
+        uploadId = uploaded.uploadId; await previewPath(uploaded.zipPath, file.name, uploaded, generation); }
+      catch { if (generation === importRequestGeneration) setDropError("配置包未能读取，请重试。"); } finally { setBusy(false); }
+    }
+    function acceptDrop(dataTransfer) {
+      if (busy) return;
+      const files = Array.from(dataTransfer?.files || []);
+      if (files.length > 1) { setDropError("一次只能导入一个配置包。"); return; }
+      if (!files.length) { setDropError("请选择 .zip 格式的配置包。"); return; }
+      void handleFile(files[0]);
+    }
     // 自选位置与「导入到仓库」勾选互斥：自选一旦选到文件夹，勾选强制退出并锁定，
     // 再点弹报错；清除自选后勾选恢复默认打上。锁定不置 disabled——禁用的控件
     // 点不出任何反馈，用户只会以为坏了。
@@ -3779,7 +3840,16 @@ async function api(method, path, body, signal) {
       modalError.hidden = true;
       const from = result.sourceComputer ? `来自 ${result.sourceComputer} · ` : "";
       show(modalSummary, "", `已读取包内容：${from}${timeText(result.createdAt)}`);
+      modalSummary.hidden = false;
       showMeta(modalMeta, countsText(result.counts));
+      modalMeta.hidden = false;
+      dropzone.hidden = false;
+      dropTitle.textContent = "将配置包拖到此处";
+      dropSubtitle.textContent = "";
+      dropFile.textContent = fileName;
+      dropFile.hidden = !fileName;
+      reselectBtn.hidden = false;
+      applyBtn.hidden = false;
       repoLine.hidden = true;
       customItem.hidden = true;
       defaultItem.hidden = true;
@@ -3801,26 +3871,19 @@ async function api(method, path, body, signal) {
     async function runPick() {
       if (busy) return;
       setBusy(true);
-      // 先只选文件：系统选择器悬停期间不亮进行时文案——选择中不是读取中。
+      const generation = ++importRequestGeneration;
       try {
         const picked = await request("POST", "/api/data/import-pick", { pickOnly: true });
-        if (picked.cancelled) {
-          showCardLine(summaryLine, "", "未选择配置包");
-          resultLanded();
-          return;
-        }
-        // 文件已定，读取从这里才开始：进行时文案随预览请求亮起。
-        showCardLine(summaryLine, "busy", "正在读取包内容…");
-        showMeta(importMeta, "");
-        const result = await request("POST", "/api/data/import-preview", { zipPath: picked.pickedPath });
-        showCardLine(summaryLine, "", initial.import);
-        showPreview(result);
-      } catch (err) {
-        showCardLine(summaryLine, "danger", errorText(err, "包内容读取失败"));
-        resultLanded();
-      } finally {
-        setBusy(false);
-      }
+        if (picked.cancelled || generation !== importRequestGeneration) return;
+        const pickedName = String(picked.pickedPath || "").split(/[\\/]/).pop();
+        if (!/\.zip$/i.test(pickedName)) { setDropError("请选择 .zip 格式的配置包。"); return; }
+        await cleanupUpload();
+        if (generation !== importRequestGeneration) return;
+        ticket = null; preview = null; customPath = null;
+        fileName = pickedName;
+        await previewPath(picked.pickedPath, fileName, null, generation);
+      } catch { setDropError("配置包未能读取，请重试。"); }
+      finally { setBusy(false); }
     }
 
     async function runCustomPick() {
@@ -3881,7 +3944,7 @@ async function api(method, path, body, signal) {
       try {
         // 业务失败（HTTP 200 + ok:false）由 api() 统一抛出并把服务端原文挂到 err.code，
         // 这里不再判一次 ok，否则重造出的 Error 会丢掉原文。
-        const result = await request("POST", "/api/data/import-apply", { token: usedTicket, ...decision });
+        const result = await request("POST", "/api/data/import-apply", { token: usedTicket, uploadId, ...decision });
         // Skills 落点结果如实进明细：落到哪、主仓库指向动没动、没导是为什么。
         const applied = result.applied ?? {};
         if (Array.isArray(result.favorites) && result.favoritesRepoPath) {
@@ -3901,6 +3964,7 @@ async function api(method, path, body, signal) {
         ticket = null;
         preview = null;
         customPath = null;
+        uploadId = null;
         modal.classList.remove("show");
         showCardLine(summaryLine, "ok", summary);
         showMeta(importMeta, metaParts.filter(Boolean).join(" · "));
@@ -3915,6 +3979,7 @@ async function api(method, path, body, signal) {
         const detail = errorText(err, "导入未完成");
         ticket = null;
         preview = null;
+        uploadId = null;
         applyBtn.disabled = true;
         modalError.hidden = false;
         show(modalError, "danger", detail);
@@ -3925,7 +3990,14 @@ async function api(method, path, body, signal) {
     }
 
     exportBtn.onclick = runExport;
-    pickBtn.onclick = runPick;
+    pickBtn.onclick = () => { openImportModal(); };
+    dropzone.addEventListener("click", (event) => { if (event.target === reselectBtn) return; runPick(); });
+    dropzone.addEventListener("keydown", (event) => { if (event.target !== dropzone) return; if (event.key === "Enter" || event.key === " ") { event.preventDefault(); runPick(); } });
+    reselectBtn.onclick = (event) => { event.stopPropagation(); runPick(); };
+    dropzone.addEventListener("dragenter", (event) => { event.preventDefault(); dragDepth++; dropzone.classList.add("is-dragover"); dropTitle.textContent = "松开鼠标以添加配置包"; });
+    dropzone.addEventListener("dragover", (event) => { event.preventDefault(); });
+    dropzone.addEventListener("dragleave", (event) => { event.preventDefault(); if (--dragDepth <= 0) { dragDepth = 0; dropzone.classList.remove("is-dragover"); dropTitle.textContent = "将配置包拖到此处"; } });
+    dropzone.addEventListener("drop", (event) => { event.preventDefault(); dragDepth = 0; dropzone.classList.remove("is-dragover"); acceptDrop(event.dataTransfer); });
     applyBtn.onclick = runApply;
     get("dataImportModalClose").onclick = closeModal;
     get("dataImportModalCancel").onclick = closeModal;
