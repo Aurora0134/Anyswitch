@@ -95,11 +95,15 @@
   function panelError(err, fallback) {
     const raw = (err && err.code) || (err && err.message) || "";
     const text = panelCopy(raw, fallback);
-    if (text === fallback) {
-      console.warn("[panel] " + fallback + " ← " + raw);
-      reportMaskedPanelError(fallback, raw);
-    }
+    if (text === fallback) warnPanelError(fallback, raw);
     return text;
+  }
+
+  function warnPanelError(fallback, raw) {
+    // 日志落盘每行要有时间戳，原文的换行用可见分隔符保留。
+    const line = String(raw).replace(/\r\n|[\r\n\u2028\u2029]/g, " ↵ ");
+    console.warn("[panel] " + fallback + " ← " + line);
+    reportMaskedPanelError(fallback, line);
   }
 
   // 被折叠掉的服务端原文原先只进浏览器控制台：用户看不到，面板日志里也没有，界面上
@@ -3948,10 +3952,7 @@ async function api(method, path, body, signal) {
         }
         // 兜底错误已由 errorText 记录；原文没有 toast 时才补记。
         const raw = String(err?.code || err?.message || "");
-        if (detail === raw && raw !== fallback) {
-          console.warn("[panel] " + fallback + " ← " + raw);
-          reportMaskedPanelError(fallback, raw);
-        }
+        if (detail === raw && raw !== fallback) warnPanelError(fallback, raw);
       }
     }
 
