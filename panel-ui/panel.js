@@ -19656,7 +19656,7 @@ async function api(method, path, body, signal) {
   }
 
   // 视图模式唯一切换口：载入回显与点选都走这里。只动 aria-checked 与两块显隐，
-  // 列表/计量槽/详情卡的差分全部读 presetsViewMode，不在这里各说各话。
+  // 列表/详情卡的差分全部读 presetsViewMode，不在这里各说各话。
   function applyPresetsViewMode(mode, persist) {
     presetsViewMode = mode === "agents" ? "agents" : "presets";
     const seg = $("presetsViewSeg");
@@ -19858,11 +19858,9 @@ async function api(method, path, body, signal) {
     return presets.filter((p) => hit(p.title) || hit(p.tag) || hit(p.content));
   }
 
-  // ── 预设文本长度可视化：卡片头占用条 + 行内单预设徽标 ──
-  const CTX_BUDGET = 4000;          // 占用条 100% 参考值（仅提示，不熔断）
+  // ── 预设文本长度可视化：行内单预设徽标 ──
   const PRESET_GREEN_MAX = 200;      // 单预设：≤200 绿
   const PRESET_YELLOW_MAX = 500;     // 201–500 黄，>500 红
-  const CTX_TIER_NAME = { empty: "空", low: "少", mid: "中", high: "多", over: "超过 100%" };
   // 注入量口径＝正文＋标题＋标题行开销。开销恰为 6（与下方常量同源）：标题行
   // 前缀「## 」3 字，加 3 个换行——标题前一条空行、标题行自身行尾、标题后一条
   // 空行，即注入侧每段「\n## 标题\n\n」的形状。标题也进端点指令文件，只数正文
@@ -19871,11 +19869,6 @@ async function api(method, path, body, signal) {
     const content = ((p && p.content) || "").length;
     const title = ((p && p.title) || "").length;
     return content + title + 6;
-  }
-  function formatChars(n) {
-    if (n < 1000) return n + " 字";
-    if (n < 1e6) return (n / 1000).toFixed(1) + "k 字";
-    return (n / 1e6).toFixed(1) + "M 字";
   }
   function formatCharsCompact(n) {
     if (n < 1000) return n + "字";
@@ -19887,42 +19880,10 @@ async function api(method, path, body, signal) {
     if (n <= PRESET_YELLOW_MAX) return "badge-warn";
     return "badge-danger";
   }
-  function ctxTierOf(pct) {
-    if (pct <= 0) return "empty";
-    if (pct <= 0.30) return "low";
-    if (pct <= 0.60) return "mid";
-    if (pct <= 1.00) return "high";
-    return "over";
-  }
-  // 占用条口径按视图差分：按预设管理＝「至少在 1 个端点注入中」的预设正文总长；按 Agent
-  // 管理＝只计注入当前端点的（同一 presetCountedOn 口径）。停用、或被解除注入的不计入。
-  function paintCtxMeter(presets) {
-    const meter = $("ctxMeter");
-    if (!meter) return;
-    const agents = presetsAgentsMode();
-    const endpoints = (presetsState && presetsState.endpoints) || [];
-    const curEp = agents ? presetsCurrentEndpoint() : null;
-    const total = (presets || [])
-      .filter((p) => agents
-        ? !!(curEp && presetCountedOn(p, curEp.id))
-        : endpoints.some((ep) => presetCountedOn(p, ep.id)))
-      .reduce((s, p) => s + presetCharCount(p), 0);
-    const pct = total / CTX_BUDGET;
-    const tier = ctxTierOf(pct);
-    meter.setAttribute("data-tier", tier);
-    const fill = $("ctxFill");
-    if (fill) fill.style.width = (tier === "empty" ? 0 : Math.min(pct, 1) * 100) + "%";
-    const totalEl = $("ctxTotal"), pctEl = $("ctxPct"), bar = $("ctxBar");
-    if (totalEl) totalEl.textContent = formatChars(total);
-    if (pctEl) pctEl.textContent = Math.round(pct * 100) + "%";
-    if (bar) bar.setAttribute("title",
-      `${agents ? "注入当前 Agent 的文本合计" : "注入文本合计"} ${total.toLocaleString()} 字（含标题），约为建议上限 ${CTX_BUDGET.toLocaleString()} 字的 ${Math.round(pct * 100)}%；超出仍可正常注入（${CTX_TIER_NAME[tier]}）`);
-  }
 
   function renderPresetsList() {
     const listEl = $("presetsList");
     const presets = (presetsState && presetsState.presets) || [];
-    paintCtxMeter(presets);
     // 消费 cascade 标记（与 skills 同源）：仅刷新那次渲染重播，提前 return 的空列表也消费，
     // 否则标记滞留到下一次无关渲染（过滤输入逐键会白播）。cascade 时先抓 scrollTop，重渲后
     // 还原——翻到非最上刷新不丢位置（sessions 的 keepScroll 同思路）。
