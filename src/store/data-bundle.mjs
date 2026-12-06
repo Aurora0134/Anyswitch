@@ -235,18 +235,33 @@ export function createDataBundleService({
     rmSafe(ticket.dir);
   }
 
+  function discardTicket(token, ticket) {
+    if (tickets.get(token) === ticket) tickets.delete(token);
+    clearTicket(ticket);
+  }
+
   function scheduleTicketExpiry(token, ticket) {
     const delay = Math.max(1, ticket.expiresAt - now() + 1);
-    ticket.timer = ticketScheduleFn(() => {
-      if (tickets.get(token) !== ticket) return;
-      if (now() <= ticket.expiresAt) {
-        scheduleTicketExpiry(token, ticket);
-        return;
-      }
-      tickets.delete(token);
-      clearTicket(ticket);
-    }, delay);
-    ticket.timer?.unref?.();
+    try {
+      ticket.timer = ticketScheduleFn(() => {
+        if (tickets.get(token) !== ticket) return;
+        try {
+          if (now() <= ticket.expiresAt) {
+            scheduleTicketExpiry(token, ticket);
+            return;
+          }
+          discardTicket(token, ticket);
+        } catch {
+          // A callback cannot report to the preview request that created the ticket;
+          // if a reschedule fails, revoke it here instead of leaking its memory copy.
+          discardTicket(token, ticket);
+        }
+      }, delay);
+      ticket.timer?.unref?.();
+    } catch (error) {
+      discardTicket(token, ticket);
+      throw error;
+    }
   }
 
   function issueTicket(dir, summary, credentialEntries, favorites) {
@@ -255,8 +270,16 @@ export function createDataBundleService({
     const token = `t${++ticketSequence}-${issuedAt.toString(36)}`;
     const ticket = { dir, summary, credentialEntries, favorites, expiresAt: issuedAt + TICKET_TTL_MS, timer: null };
     tickets.set(token, ticket);
-    scheduleTicketExpiry(token, ticket);
-    return token;
+    try {
+      scheduleTicketExpiry(token, ticket);
+      return token;
+    } catch (error) {
+      // Fail closed even if scheduling is replaced with a throwing test or host adapter.
+      discardTicket(token, ticket);
+      const failure = new Error("Unable to schedule import ticket expiry", { cause: error });
+      failure.ticketScheduleFailure = true;
+      throw failure;
+    }
   }
 
   // 主动撤销只负责 Map 仍拥有的票据。applyBundle 的 takeTicket 会先摘走票据并
@@ -447,6 +470,9 @@ export function createDataBundleService({
       };
     } catch (error) {
       rmSafe(staging);
+      if (error?.ticketScheduleFailure) {
+        return { ok: false, error: "导入确认已过期或无效，请重新选择导出包" };
+      }
       throw error;
     }
   }
