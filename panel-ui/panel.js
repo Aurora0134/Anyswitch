@@ -437,6 +437,7 @@ async function api(method, path, body, signal) {
   let notifyBoardRendered = () => {};
   let enterSettingsView = () => {};
   let leaveSettingsView = () => {};
+  let leaveSettingsImport = () => {};
   // 设置头行页题跟当前子 tab 走（实现在 initSettingsView）。switchView 换头行那刻也调
   // 一次：子 tab 的激活排在首帧之后的进入工作里，光靠 activateSettingsSubTab 会让头行
   // 先带着上一格的字亮一帧。参数＝即将落的那一格，空值按「通用」兜底。
@@ -3640,7 +3641,7 @@ async function api(method, path, body, signal) {
     const summaryLine = get("dataImportSummary");
     const importMeta = get("dataImportMeta");
     const modal = get("dataImportModal");
-    if (!exportBtn || !pickBtn || !modal) return { enter() {}, leave() {} };
+    if (!exportBtn || !pickBtn || !modal) return { enter() {}, leavePreview() {}, leave() {} };
     const modalSummary = get("dataImportModalSummary");
     const modalMeta = get("dataImportModalMeta");
     const modalError = get("dataImportModalError");
@@ -4042,13 +4043,18 @@ async function api(method, path, body, signal) {
     setBusy(false);
     applyBtn.disabled = true; // 弹窗只能随预览打开，打开时才按票据放开
     doc.defaultView?.addEventListener("pagehide", dismissImport);
+    // 设置全屏切走时先标记离开并丢弃预览，结果行复位仍由延后的 leave 处理。
+    function leavePreview() {
+      away = true;
+      dismissImport();
+    }
     // 视图作用域钩子，由设置页子 tab 机制调用（与「关于」的 enter/leave 同款）。
     // 离开时复位结果，但「离开期间才落地的结果」要留到用户切回看过。
     return {
       enter() { away = false; awaitReturn = false; },
+      leavePreview,
       leave() {
-        away = true;
-        dismissImport();
+        leavePreview();
         if (awaitReturn) return;
         resetResults();
       },
@@ -5758,6 +5764,7 @@ async function api(method, path, body, signal) {
     // 备份卡先建：数据搬迁卡在导入成功后经 onImportApplied 回调它刷新备份文件列表。
     const backupLocation = createBackupLocationController({ request: api, doc: document, notify: toast, errorText: panelFailure });
     const dataBundle = createDataBundleController({ request: api, doc: document, notify: toast, errorText: panelFailure, onImportApplied: () => backupLocation.refresh() });
+    leaveSettingsImport = dataBundle.leavePreview;
     leaveSettingsView = () => { about.leave(); dataBundle.leave(); backupLocation.leave(); };
     const settingsSubTabs = {
       general: $("railDirGeneral"),
@@ -17440,6 +17447,8 @@ async function api(method, path, body, signal) {
     const sessions = name === "sessions";
     const settings = name === "settings";
     const terminal = name === "terminal";
+    // 导入弹窗不在设置容器内，预览作废不能等到双 rAF 后的离开钩子。
+    if (currentView === "settings" && !settings) leaveSettingsImport();
     resetPageScroll();
     currentView = name;
     document.querySelector(".telemetry-view").hidden = !board;
