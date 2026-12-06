@@ -2963,16 +2963,16 @@
   .skills-ep-count { font-family: var(--font-mono); font-size: 11px; color: var(--text-3); }
   .skills-ep-count.some { color: var(--accent); opacity: 0.65; }
   .skills-ep-count.full { color: var(--accent); font-weight: 600; }
-  /* 预设行内单预设长度徽标 (ctx-preset-badge) */
   /* 预设列表卡片头的「当前 Agent」紧凑控件：margin-left:auto 靠右；
      下拉收窄压低，与卡片头 14px 内边距相容（双层类提权：.sessions-sel 的 width:100%
      等定义在后排，单层类平权会被它盖掉）。[hidden] 兜底：inline-flex 会盖掉 UA 的 hidden 隐藏 */
-  .presets-agent-ctl { display: inline-flex; align-items: center; gap: 7px; margin-left: auto; margin-right: 12px; min-width: 0; }
+  .presets-agent-ctl { display: inline-flex; align-items: center; gap: 7px; margin-left: auto; min-width: 0; }
   .presets-agent-ctl[hidden] { display: none; }
   .presets-agent-ctl-label { font-family: var(--font-mono); font-size: 11px; color: var(--text-4); white-space: nowrap; }
   .presets-agent-ctl .presets-agent-sel { width: auto; max-width: 180px; padding: 3px 6px; font-size: 12px; }
   /* 卡片 A：说明小字向所属开关行收紧（行底 7px 内边距 + 小字 2px 上距合计偏松） */
   #presetsView .card-body > .skills-detail-relpath { margin-top: -4px; }
+  /* 预设行内单预设长度徽标 (ctx-preset-badge) */
   .ctx-preset-badge { justify-content: center; padding: 2px 6px; font-size: 10.5px; white-space: nowrap; }
   .skills-list-desc {
     font-size: 11.5px; color: var(--text-3); margin-top: 2px;
