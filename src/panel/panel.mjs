@@ -18,7 +18,7 @@
 // routes. Credentials are never echoed. The relay Bearer token still guards
 // /v1/* and /openai/* and is not pasted into the browser.
 
-import { mkdirSync, readFileSync, statSync, existsSync, chmodSync, unlinkSync, createWriteStream } from "node:fs";
+import { mkdirSync, readFileSync, statSync, lstatSync, readdirSync, existsSync, chmodSync, unlinkSync, createWriteStream } from "node:fs";
 import { spawn, execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { homedir, tmpdir } from "node:os";
@@ -132,32 +132,59 @@ const LOG_PAGE_SIZES = [20, 50, 100];
 const MAX_BODY_BYTES = 1024 * 1024;
 const IMPORT_UPLOAD_MAX_BYTES = 256 * 1024 * 1024;
 const IMPORT_UPLOAD_DIR = join(tmpdir(), "anyswitch-import-uploads");
+const IMPORT_UPLOAD_TTL_MS = 60 * 60 * 1000;
+const IMPORT_UPLOAD_FILENAME = /^([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})-bundle\.zip$/;
+const IMPORT_UPLOAD_MAX_BODY_BYTES = IMPORT_UPLOAD_MAX_BYTES + 1024 * 1024;
 const IMPORT_UPLOAD_DIR_OPTIONS = { recursive: true, mode: 0o700 };
 const importUploads = new Map();
+const activeImportUploads = new Set();
 const pickedImportPaths = new Map();
 const pickedImportSourcePaths = new Set();
 const importUploadPathKey = (target) => { const absolute = resolve(String(target)); return process.platform === "win32" ? absolute.toLowerCase() : absolute; };
 function cleanupImportUpload(id) { const item = importUploads.get(id); if (!item) return; importUploads.delete(id); if (pickedImportSourcePaths.has(importUploadPathKey(item.path))) return; try { unlinkSync(item.path); } catch {} }
 function sweepImportUploads() {
   const now = Date.now();
-  for (const [id, item] of importUploads) if (now - item.createdAt > 60 * 60 * 1000) cleanupImportUpload(id);
-  for (const [target, createdAt] of pickedImportPaths) if (now - createdAt > 60 * 60 * 1000) pickedImportPaths.delete(target);
-}
-let importUploadAclHardened = false;
-function ensureImportUploadDir() {
-  mkdirSync(IMPORT_UPLOAD_DIR, IMPORT_UPLOAD_DIR_OPTIONS);
-  if (process.platform !== "win32") { chmodSync(IMPORT_UPLOAD_DIR, 0o700); return; }
-  if (importUploadAclHardened) return;
+  for (const [id, item] of importUploads) if (now - item.createdAt > IMPORT_UPLOAD_TTL_MS) cleanupImportUpload(id);
+  for (const [target, createdAt] of pickedImportPaths) if (now - createdAt > IMPORT_UPLOAD_TTL_MS) pickedImportPaths.delete(target);
+  let entries;
   try {
-    // POSIX honors mode 0700/0600. Windows ignores those mode bits; %TEMP% normally
-    // has per-user ACLs. icacls removes inherited ACEs, then grants only this SID full control.
-    const sid = execFileSync("whoami.exe", ["/user", "/fo", "csv", "/nh"], { encoding: "utf8", windowsHide: true }).match(/"(S-1-[0-9-]+)"/)?.[1];
+    if (!lstatSync(IMPORT_UPLOAD_DIR).isDirectory()) return;
+    entries = readdirSync(IMPORT_UPLOAD_DIR, { withFileTypes: true });
+  } catch { return; }
+  for (const entry of entries) {
+    if (!entry.isFile()) continue;
+    const match = IMPORT_UPLOAD_FILENAME.exec(entry.name);
+    if (!match || activeImportUploads.has(match[1]) || importUploads.has(match[1])) continue;
+    const target = join(IMPORT_UPLOAD_DIR, entry.name);
+    if (pickedImportSourcePaths.has(importUploadPathKey(target))) continue;
+    try {
+      const info = lstatSync(target);
+      if (info.isFile() && now - info.mtimeMs > IMPORT_UPLOAD_TTL_MS) unlinkSync(target);
+    } catch {}
+  }
+}
+let hardenedImportUploadDir = null;
+function ensureImportUploadDir() {
+  try {
+    mkdirSync(IMPORT_UPLOAD_DIR, IMPORT_UPLOAD_DIR_OPTIONS);
+    const dir = lstatSync(IMPORT_UPLOAD_DIR, { bigint: true });
+    if (!dir.isDirectory()) throw new Error("import upload path is not a directory");
+    if (process.platform !== "win32") {
+      chmodSync(IMPORT_UPLOAD_DIR, 0o700);
+      return;
+    }
+    if (hardenedImportUploadDir?.dev === dir.dev && hardenedImportUploadDir.ino === dir.ino) return;
+    const options = { encoding: "utf8", windowsHide: true, stdio: ["ignore", "pipe", "pipe"] };
+    const sid = execFileSync("whoami.exe", ["/user", "/fo", "csv", "/nh"], options).match(/"(S-1-[0-9-]+)"/)?.[1];
     if (!sid) throw new Error("current user SID unavailable");
-    execFileSync("icacls.exe", [IMPORT_UPLOAD_DIR, "/reset", "/T"], { encoding: "utf8", windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
-    execFileSync("icacls.exe", [IMPORT_UPLOAD_DIR, "/grant:r", `*${sid}:(OI)(CI)F`, "/T"], { encoding: "utf8", windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
-    execFileSync("icacls.exe", [IMPORT_UPLOAD_DIR, "/inheritance:r", "/T"], { encoding: "utf8", windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
-    importUploadAclHardened = true;
-  } catch (error) { console.warn(`[panel] Could not harden temporary import directory ACL: ${error.message}`); }
+    // Harden the directory itself. New uploads inherit its ACL. Grant before disabling inheritance.
+    execFileSync("icacls.exe", [IMPORT_UPLOAD_DIR, "/reset"], options);
+    execFileSync("icacls.exe", [IMPORT_UPLOAD_DIR, "/grant:r", `*${sid}:(OI)(CI)F`], options);
+    execFileSync("icacls.exe", [IMPORT_UPLOAD_DIR, "/inheritance:r"], options);
+    hardenedImportUploadDir = { dev: dir.dev, ino: dir.ino };
+  } catch (error) {
+    throw new Error("无法保护临时导入目录", { cause: error });
+  }
 }
 sweepImportUploads();
 const importUploadSweepTimer = setInterval(sweepImportUploads, 10 * 60 * 1000);
@@ -168,7 +195,6 @@ function readMultipartUpload(req, target) {
     const boundaryMatch = type.match(/boundary=(?:"([^"]+)"|([^;]+))/i);
     const boundary = boundaryMatch && (boundaryMatch[1] || boundaryMatch[2]).trim();
     if (!/^multipart\/form-data/i.test(type) || !boundary || boundary.length > 200 || !/^[0-9a-z'()+_,.\/:=?-]+$/i.test(boundary)) {
-      req.resume();
       const error = new Error("需要表单上传内容"); error.statusCode = 400; reject(error); return;
     }
     const marker = Buffer.from("--" + boundary);
@@ -182,16 +208,17 @@ function readMultipartUpload(req, target) {
     let filename = "";
     let settled = false;
     let streamError = null;
+    let inFlightConsume = Promise.resolve();
     const fail = (error) => {
       if (settled) return;
       settled = true;
+      req.pause();
       const finishFailure = () => {
         if (createdFile && !pickedImportSourcePaths.has(importUploadPathKey(target))) { try { unlinkSync(target); } catch {} }
         reject(error.statusCode ? error : Object.assign(new Error("上传内容读取失败"), { statusCode: 400 }));
       };
       if (fileStream && !fileStream.closed) { fileStream.once("close", finishFailure); fileStream.destroy(); }
       else finishFailure();
-      req.resume();
     };
     const openFile = () => {
       if (!fileStream) {
@@ -205,7 +232,20 @@ function readMultipartUpload(req, target) {
       if (!bytes.length) return;
       fileBytes += bytes.length;
       if (fileBytes > IMPORT_UPLOAD_MAX_BYTES) { const error = new Error("上传内容过大或读取失败"); error.statusCode = 413; throw error; }
-      if (!openFile().write(bytes)) return new Promise((resolveWrite, rejectWrite) => { fileStream.once("drain", resolveWrite); fileStream.once("error", rejectWrite); });
+      const stream = openFile();
+      if (!stream.write(bytes)) return new Promise((resolveWrite, rejectWrite) => {
+        const cleanup = () => {
+          stream.off("drain", onDrain);
+          stream.off("error", onError);
+          stream.off("close", onClose);
+        };
+        const onDrain = () => { cleanup(); resolveWrite(); };
+        const onError = (error) => { cleanup(); rejectWrite(error); };
+        const onClose = () => onError(new Error("upload file stream closed before drain"));
+        stream.once("drain", onDrain);
+        stream.once("error", onError);
+        stream.once("close", onClose);
+      });
     };
     const consume = async (chunk, final = false) => {
       if (chunk.length) buffer = buffer.length ? Buffer.concat([buffer, chunk]) : chunk;
@@ -267,16 +307,19 @@ function readMultipartUpload(req, target) {
     req.on("data", (chunk) => {
       if (settled) return;
       totalBytes += chunk.length;
-      if (totalBytes > IMPORT_UPLOAD_MAX_BYTES + 1024 * 1024) {
-        const error = new Error("上传内容过大或读取失败"); error.statusCode = 413;
-        fail(error); return;
+      if (totalBytes > IMPORT_UPLOAD_MAX_BODY_BYTES) {
+        fail(Object.assign(new Error("上传内容过大或读取失败"), { statusCode: 413 }));
+        return;
       }
       req.pause();
-      consume(chunk).then(() => { if (!settled) req.resume(); }).catch((error) => fail(error));
+      inFlightConsume = consume(chunk);
+      inFlightConsume.then(() => { if (!settled) req.resume(); }).catch((error) => fail(error));
     });
     req.on("end", async () => {
       if (settled) return;
       try {
+        await inFlightConsume;
+        if (settled) return;
         await consume(Buffer.alloc(0), true);
         if (state !== "done" || !fileStream || streamError) throw streamError || Error();
         fileStream.once("close", () => { if (settled) return; settled = true; resolve({ filename, path: target, size: fileBytes }); });
@@ -3901,10 +3944,18 @@ export function createPanelRouter({
       try {
         sweepImportUploads();
         ensureImportUploadDir();
+        activeImportUploads.add(id);
         const { path: uploadedPath, size } = await readMultipartUpload(req, target);
         importUploads.set(id, { path: uploadedPath, createdAt: Date.now(), size });
         return sendJson(res, 200, { ok: true, zipPath: uploadedPath, uploadId: id });
-      } catch (err) { return sendJson(res, err.statusCode ?? 500, { ok: false, error: err.message }); }
+      } catch (err) {
+        // Flush the rejection before closing an unfinished request, without draining the body.
+        req.pause();
+        res.once("finish", () => { if (!req.complete) req.destroy(); });
+        return sendJson(res, err.statusCode ?? 500, { ok: false, error: err.message }, { connection: "close" });
+      } finally {
+        activeImportUploads.delete(id);
+      }
     }
 
     // The panel page is served to any loopback peer. No login box. Reads and
