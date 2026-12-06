@@ -3781,6 +3781,15 @@ async function api(method, path, body, signal) {
       ticket = null;
       preview = null;
       customPath = null;
+      repoLine.hidden = true;
+      customItem.hidden = true;
+      defaultItem.hidden = true;
+      repoPath.textContent = "";
+      customPathLine.textContent = "";
+      defaultPathLine.textContent = "";
+      customClearBtn.hidden = true;
+      repoCheck.checked = true;
+      syncRepoLock();
     }
     function openModal() { modal.classList.add("show"); }
     function openImportModal() { dismissImport(); openModal(); }
@@ -3922,18 +3931,27 @@ async function api(method, path, body, signal) {
       }
     }
 
-    async function runCustomPick() {
+    async function pickSkillsLocation(setPath) {
+      const requestedPreview = preview;
+      if (!ticket || !requestedPreview) return;
+      // 系统选择器可能在换包或离开设置之后才返回，只能更新发起它的预览。
       try {
         const result = await request("POST", "/api/skills/repo/pick", {});
-        if (result.cancelled || !result.path) return;
-        customPath = result.path;
-        customPathLine.textContent = customPath;
+        if (!ticket || preview !== requestedPreview || result.cancelled || !result.path) return;
+        setPath(result.path);
+      } catch (err) {
+        if (ticket && preview === requestedPreview) notify(errorText(err, "位置选择失败"), true);
+      }
+    }
+
+    function runCustomPick() {
+      return pickSkillsLocation((path) => {
+        customPath = path;
+        customPathLine.textContent = path;
         customClearBtn.hidden = false;
         repoCheck.checked = false;
         syncRepoLock();
-      } catch (err) {
-        notify(errorText(err, "位置选择失败"), true);
-      }
+      });
     }
 
     function runCustomClear() {
@@ -3944,14 +3962,8 @@ async function api(method, path, body, signal) {
       syncRepoLock();
     }
 
-    async function runDefaultPick() {
-      try {
-        const result = await request("POST", "/api/skills/repo/pick", {});
-        if (result.cancelled || !result.path) return;
-        defaultPathLine.textContent = result.path;
-      } catch (err) {
-        notify(errorText(err, "位置选择失败"), true);
-      }
+    function runDefaultPick() {
+      return pickSkillsLocation((path) => { defaultPathLine.textContent = path; });
     }
 
     async function runApply() {
