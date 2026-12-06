@@ -101,7 +101,12 @@
 
   function warnPanelError(fallback, raw) {
     // 日志落盘每行要有时间戳，原文的换行用可见分隔符保留。
-    const line = String(raw).replace(/\r\n|[\r\n\u2028\u2029]/g, " ↵ ");
+    let line = String(raw).replace(/\r\n|[\r\n\u2028\u2029]/g, " ↵ ");
+    // 为 keepalive 的 64 KiB 上限预留 UTF-8 编码与 JSON 转义空间。
+    const maxChars = 4000;
+    if (line.length > maxChars) {
+      line = line.slice(0, maxChars - 2).replace(/[\uD800-\uDBFF]$/, "") + " …";
+    }
     console.warn("[panel] " + fallback + " ← " + line);
     reportMaskedPanelError(fallback, line);
   }
