@@ -3685,6 +3685,9 @@ async function api(method, path, body, signal) {
     };
     let away = true;         // 卡片默认不可见：设置视图没打开时它不在屏上
     let awaitReturn = false; // 离开期间落了结果，留到用户切回看过再复位
+    // 全屏退出先作废预览，延后两帧复位；间隙落地的 apply 只保留导入回执。
+    let settingsExitPending = false;
+    let importAwaitReturn = false;
 
     const baseName = (p) => String(p || "").split(/[\\/]/).filter(Boolean).pop() || "";
     const COUNT_LABELS = [
@@ -3718,8 +3721,10 @@ async function api(method, path, body, signal) {
     function resetResults() {
       showCardLine(exportStatus, "", initial.export);
       showMeta(exportMeta, "");
-      showCardLine(summaryLine, "", initial.import);
-      showMeta(importMeta, "");
+      if (!importAwaitReturn) {
+        showCardLine(summaryLine, "", initial.import);
+        showMeta(importMeta, "");
+      }
     }
     function setBusy(on) {
       busy = on;
@@ -4001,7 +4006,8 @@ async function api(method, path, body, signal) {
         modal.classList.remove("show");
         showCardLine(summaryLine, "ok", summary);
         showMeta(importMeta, metaParts.filter(Boolean).join(" · "));
-        resultLanded();
+        if (settingsExitPending && !away) importAwaitReturn = true;
+        else resultLanded();
         notify(result.backupDir
           ? `导入完成，已备份到 ${result.backupDir}`
           : `导入完成，已备份为 ${result.backupId}`, false);
@@ -4043,18 +4049,24 @@ async function api(method, path, body, signal) {
     setBusy(false);
     applyBtn.disabled = true; // 弹窗只能随预览打开，打开时才按票据放开
     doc.defaultView?.addEventListener("pagehide", dismissImport);
-    // 设置全屏切走时先标记离开并丢弃预览，结果行复位仍由延后的 leave 处理。
     function leavePreview() {
-      away = true;
+      settingsExitPending = true;
       dismissImport();
     }
     // 视图作用域钩子，由设置页子 tab 机制调用（与「关于」的 enter/leave 同款）。
     // 离开时复位结果，但「离开期间才落地的结果」要留到用户切回看过。
     return {
-      enter() { away = false; awaitReturn = false; },
+      enter() {
+        away = false;
+        awaitReturn = false;
+        settingsExitPending = false;
+        importAwaitReturn = false;
+      },
       leavePreview,
       leave() {
-        leavePreview();
+        away = true;
+        settingsExitPending = false;
+        dismissImport();
         if (awaitReturn) return;
         resetResults();
       },
