@@ -3940,7 +3940,8 @@ async function api(method, path, body, signal) {
         if (!ticket || preview !== requestedPreview || result.cancelled || !result.path) return;
         setPath(result.path);
       } catch (err) {
-        if (ticket && preview === requestedPreview) notify(errorText(err, "位置选择失败"), true);
+        const detail = errorText(err, "位置选择失败");
+        if (ticket && preview === requestedPreview) notify(detail, true);
       }
     }
 
