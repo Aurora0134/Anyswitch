@@ -95,11 +95,20 @@
   function panelError(err, fallback) {
     const raw = (err && err.code) || (err && err.message) || "";
     const text = panelCopy(raw, fallback);
-    if (text === fallback) {
-      console.warn("[panel] " + fallback + " ← " + raw);
-      reportMaskedPanelError(fallback, raw);
-    }
+    if (text === fallback) warnPanelError(fallback, raw);
     return text;
+  }
+
+  function warnPanelError(fallback, raw) {
+    // 日志落盘每行要有时间戳，原文的换行用可见分隔符保留。
+    let line = String(raw).replace(/\r\n|[\r\n\u2028\u2029]/g, " ↵ ");
+    // 为 keepalive 的 64 KiB 上限预留 UTF-8 编码与 JSON 转义空间。
+    const maxChars = 4000;
+    if (line.length > maxChars) {
+      line = line.slice(0, maxChars - 2).replace(/[\uD800-\uDBFF]$/, "") + " …";
+    }
+    console.warn("[panel] " + fallback + " ← " + line);
+    reportMaskedPanelError(fallback, line);
   }
 
   // 被折叠掉的服务端原文原先只进浏览器控制台：用户看不到，面板日志里也没有，界面上
@@ -437,6 +446,7 @@ async function api(method, path, body, signal) {
   let notifyBoardRendered = () => {};
   let enterSettingsView = () => {};
   let leaveSettingsView = () => {};
+  let leaveSettingsImport = () => {};
   // 设置头行页题跟当前子 tab 走（实现在 initSettingsView）。switchView 换头行那刻也调
   // 一次：子 tab 的激活排在首帧之后的进入工作里，光靠 activateSettingsSubTab 会让头行
   // 先带着上一格的字亮一帧。参数＝即将落的那一格，空值按「通用」兜底。
@@ -3640,7 +3650,7 @@ async function api(method, path, body, signal) {
     const summaryLine = get("dataImportSummary");
     const importMeta = get("dataImportMeta");
     const modal = get("dataImportModal");
-    if (!exportBtn || !pickBtn || !modal) return { enter() {}, leave() {} };
+    if (!exportBtn || !pickBtn || !modal) return { enter() {}, leavePreview() {}, leave() {} };
     const modalSummary = get("dataImportModalSummary");
     const modalMeta = get("dataImportModalMeta");
     const modalError = get("dataImportModalError");
@@ -3684,6 +3694,9 @@ async function api(method, path, body, signal) {
     };
     let away = true;         // 卡片默认不可见：设置视图没打开时它不在屏上
     let awaitReturn = false; // 离开期间落了结果，留到用户切回看过再复位
+    // 全屏退出先作废预览，延后两帧复位；间隙落地的 apply 只保留导入回执。
+    let settingsExitPending = false;
+    let importAwaitReturn = false;
 
     const baseName = (p) => String(p || "").split(/[\\/]/).filter(Boolean).pop() || "";
     const COUNT_LABELS = [
@@ -3717,8 +3730,10 @@ async function api(method, path, body, signal) {
     function resetResults() {
       showCardLine(exportStatus, "", initial.export);
       showMeta(exportMeta, "");
-      showCardLine(summaryLine, "", initial.import);
-      showMeta(importMeta, "");
+      if (!importAwaitReturn) {
+        showCardLine(summaryLine, "", initial.import);
+        showMeta(importMeta, "");
+      }
     }
     function setBusy(on) {
       busy = on;
@@ -3758,17 +3773,45 @@ async function api(method, path, body, signal) {
     // ── 导入：预览与落点选择全在弹窗里 ──────────────────────────
     // 「备份并导入」单击即落定：内置浏览器里 window.confirm 会卡死，而写入前服务端
     // 本来就会把整份数据备份一遍，红色确认态只是多一步，取消随时可点。
-    function openModal() { modal.classList.add("show"); }
-    function openImportModal() { importRequestGeneration++; resetDropzone(); openModal(); }
-    // 取消/关闭 = 丢弃这次选择：票据作废（服务端留着等过期扫掉），卡面回初值。
-    function closeModal() {
-      importRequestGeneration++;
-      modal.classList.remove("show");
-      if (!busy) void cleanupUpload();
-      resetDropzone();
+    // 放弃预览后可能立即离开页面，票据释放统一用小 JSON keepalive。
+    async function releaseTicket(token) {
+      if (!token) return;
+      try {
+        await fetch(API_BASE + "/api/data/import-release", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-AnySwitch-Panel": "1" },
+          body: JSON.stringify({ token }),
+          keepalive: true,
+        });
+      } catch { /* 后端仍有到期清理兜底 */ }
+    }
+    function discardPreview() {
+      void releaseTicket(ticket);
       ticket = null;
       preview = null;
       customPath = null;
+      repoLine.hidden = true;
+      customItem.hidden = true;
+      defaultItem.hidden = true;
+      repoPath.textContent = "";
+      customPathLine.textContent = "";
+      defaultPathLine.textContent = "";
+      customClearBtn.hidden = true;
+      repoCheck.checked = true;
+      syncRepoLock();
+    }
+    function openModal() { modal.classList.add("show"); }
+    function openImportModal() { dismissImport(); openModal(); }
+    function dismissImport() {
+      importRequestGeneration++;
+      discardPreview();
+      modal.classList.remove("show");
+      if (!busy) void cleanupUpload();
+      resetDropzone();
+    }
+    // 取消/关闭 = 丢弃这次选择，卡面回初值。
+    function closeModal() {
+      dismissImport();
       showCardLine(summaryLine, "", initial.import);
       showMeta(importMeta, "");
     }
@@ -3781,7 +3824,7 @@ async function api(method, path, body, signal) {
       modalSummary.hidden = true; modalMeta.hidden = true; applyBtn.hidden = true; modalError.hidden = true;
     }
     function setDropError(text) {
-      ticket = null; preview = null;
+      discardPreview();
       void cleanupUpload();
       resetDropzone(); dropzone.classList.add("is-error"); dropTitle.textContent = text; dropSubtitle.textContent = ""; reselectBtn.hidden = false;
     }
@@ -3798,14 +3841,22 @@ async function api(method, path, body, signal) {
       fileName = name || ""; if (uploaded?.uploadId) uploadId = uploaded.uploadId; showLoading(fileName);
       try {
         const result = await request("POST", "/api/data/import-preview", { zipPath, uploadId });
-        if (generation !== importRequestGeneration) { if (uploaded?.uploadId) await cleanupUpload(uploaded.uploadId); return; }
+        if (generation !== importRequestGeneration) {
+          void releaseTicket(result.token);
+          return;
+        }
         if (uploaded?.uploadId) uploadId = uploaded.uploadId;
         showPreview(result);
-      } catch { if (generation === importRequestGeneration) setDropError("配置包未能读取，请重试。"); }
+      } catch {
+        if (generation === importRequestGeneration) setDropError("配置包未能读取，请重试。");
+      } finally {
+        if (generation !== importRequestGeneration && uploaded?.uploadId) await cleanupUpload(uploaded.uploadId);
+      }
     }
     async function handleFile(file) {
       if (!file || busy) return;
       if (!/\.zip$/i.test(file.name || "")) { setDropError("请选择 .zip 格式的配置包。"); return; }
+      discardPreview();
       setBusy(true); const generation = ++importRequestGeneration; showLoading(file.name);
       try { await cleanupUpload(); if (generation !== importRequestGeneration) return; const form = new FormData(); form.append("file", file, file.name); const uploaded = await request("POST", "/api/data/import-upload", form);
         if (generation !== importRequestGeneration) { await cleanupUpload(uploaded.uploadId); return; }
@@ -3877,27 +3928,47 @@ async function api(method, path, body, signal) {
         if (picked.cancelled || generation !== importRequestGeneration) return;
         const pickedName = String(picked.pickedPath || "").split(/[\\/]/).pop();
         if (!/\.zip$/i.test(pickedName)) { setDropError("请选择 .zip 格式的配置包。"); return; }
+        discardPreview();
         await cleanupUpload();
         if (generation !== importRequestGeneration) return;
-        ticket = null; preview = null; customPath = null;
         fileName = pickedName;
         await previewPath(picked.pickedPath, fileName, null, generation);
-      } catch { setDropError("配置包未能读取，请重试。"); }
-      finally { setBusy(false); }
+      } catch { if (generation === importRequestGeneration) setDropError("配置包未能读取，请重试。"); }
+      finally {
+        if (generation !== importRequestGeneration) void cleanupUpload();
+        setBusy(false);
+      }
     }
 
-    async function runCustomPick() {
+    async function pickSkillsLocation(setPath) {
+      const requestedPreview = preview;
+      if (!ticket || !requestedPreview) return;
+      // 系统选择器可能在换包或离开设置之后才返回，只能更新发起它的预览。
       try {
         const result = await request("POST", "/api/skills/repo/pick", {});
-        if (result.cancelled || !result.path) return;
-        customPath = result.path;
-        customPathLine.textContent = customPath;
+        if (!ticket || preview !== requestedPreview || result.cancelled || !result.path) return;
+        setPath(result.path);
+      } catch (err) {
+        const fallback = "位置选择失败";
+        const detail = errorText(err, fallback);
+        if (ticket && preview === requestedPreview) {
+          notify(detail, true);
+          return;
+        }
+        // 兜底错误已由 errorText 记录；原文没有 toast 时才补记。
+        const raw = String(err?.code || err?.message || "");
+        if (detail === raw && raw !== fallback) warnPanelError(fallback, raw);
+      }
+    }
+
+    function runCustomPick() {
+      return pickSkillsLocation((path) => {
+        customPath = path;
+        customPathLine.textContent = path;
         customClearBtn.hidden = false;
         repoCheck.checked = false;
         syncRepoLock();
-      } catch (err) {
-        notify(errorText(err, "位置选择失败"), true);
-      }
+      });
     }
 
     function runCustomClear() {
@@ -3908,14 +3979,8 @@ async function api(method, path, body, signal) {
       syncRepoLock();
     }
 
-    async function runDefaultPick() {
-      try {
-        const result = await request("POST", "/api/skills/repo/pick", {});
-        if (result.cancelled || !result.path) return;
-        defaultPathLine.textContent = result.path;
-      } catch (err) {
-        notify(errorText(err, "位置选择失败"), true);
-      }
+    function runDefaultPick() {
+      return pickSkillsLocation((path) => { defaultPathLine.textContent = path; });
     }
 
     async function runApply() {
@@ -3941,6 +4006,8 @@ async function api(method, path, body, signal) {
       applyBtn.disabled = true;
       applyBtn.textContent = "正在备份并导入…";
       modalError.hidden = true;
+      // 票据交给 apply；关闭弹窗时不能发 release 与这次请求争抢票据。
+      ticket = null;
       try {
         // 业务失败（HTTP 200 + ok:false）由 api() 统一抛出并把服务端原文挂到 err.code，
         // 这里不再判一次 ok，否则重造出的 Error 会丢掉原文。
@@ -3968,7 +4035,8 @@ async function api(method, path, body, signal) {
         modal.classList.remove("show");
         showCardLine(summaryLine, "ok", summary);
         showMeta(importMeta, metaParts.filter(Boolean).join(" · "));
-        resultLanded();
+        if (settingsExitPending && !away) importAwaitReturn = true;
+        else resultLanded();
         notify(result.backupDir
           ? `导入完成，已备份到 ${result.backupDir}`
           : `导入完成，已备份为 ${result.backupId}`, false);
@@ -4009,11 +4077,28 @@ async function api(method, path, body, signal) {
     // 初始显隐由控制器定，不靠 markup 上的 disabled：票据状态只有一处真相。
     setBusy(false);
     applyBtn.disabled = true; // 弹窗只能随预览打开，打开时才按票据放开
+    doc.defaultView?.addEventListener("pagehide", dismissImport);
+    function leavePreview() {
+      settingsExitPending = true;
+      dismissImport();
+    }
     // 视图作用域钩子，由设置页子 tab 机制调用（与「关于」的 enter/leave 同款）。
     // 离开时复位结果，但「离开期间才落地的结果」要留到用户切回看过。
     return {
-      enter() { away = false; awaitReturn = false; },
-      leave() { away = true; if (awaitReturn) return; resetResults(); },
+      enter() {
+        away = false;
+        awaitReturn = false;
+        settingsExitPending = false;
+        importAwaitReturn = false;
+      },
+      leavePreview,
+      leave() {
+        away = true;
+        settingsExitPending = false;
+        dismissImport();
+        if (awaitReturn) return;
+        resetResults();
+      },
     };
   }
 
@@ -5720,6 +5805,7 @@ async function api(method, path, body, signal) {
     // 备份卡先建：数据搬迁卡在导入成功后经 onImportApplied 回调它刷新备份文件列表。
     const backupLocation = createBackupLocationController({ request: api, doc: document, notify: toast, errorText: panelFailure });
     const dataBundle = createDataBundleController({ request: api, doc: document, notify: toast, errorText: panelFailure, onImportApplied: () => backupLocation.refresh() });
+    leaveSettingsImport = dataBundle.leavePreview;
     leaveSettingsView = () => { about.leave(); dataBundle.leave(); backupLocation.leave(); };
     const settingsSubTabs = {
       general: $("railDirGeneral"),
@@ -17402,6 +17488,8 @@ async function api(method, path, body, signal) {
     const sessions = name === "sessions";
     const settings = name === "settings";
     const terminal = name === "terminal";
+    // 导入弹窗不在设置容器内，预览作废不能等到双 rAF 后的离开钩子。
+    if (currentView === "settings" && !settings) leaveSettingsImport();
     resetPageScroll();
     currentView = name;
     document.querySelector(".telemetry-view").hidden = !board;
