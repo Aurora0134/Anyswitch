@@ -3940,8 +3940,18 @@ async function api(method, path, body, signal) {
         if (!ticket || preview !== requestedPreview || result.cancelled || !result.path) return;
         setPath(result.path);
       } catch (err) {
-        const detail = errorText(err, "位置选择失败");
-        if (ticket && preview === requestedPreview) notify(detail, true);
+        const fallback = "位置选择失败";
+        const detail = errorText(err, fallback);
+        if (ticket && preview === requestedPreview) {
+          notify(detail, true);
+          return;
+        }
+        // 兜底错误已由 errorText 记录；原文没有 toast 时才补记。
+        const raw = String(err?.code || err?.message || "");
+        if (detail === raw && raw !== fallback) {
+          console.warn("[panel] " + fallback + " ← " + raw);
+          reportMaskedPanelError(fallback, raw);
+        }
       }
     }
 
