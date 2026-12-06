@@ -3758,32 +3758,29 @@ async function api(method, path, body, signal) {
     // ── 导入：预览与落点选择全在弹窗里 ──────────────────────────
     // 「备份并导入」单击即落定：内置浏览器里 window.confirm 会卡死，而写入前服务端
     // 本来就会把整份数据备份一遍，红色确认态只是多一步，取消随时可点。
-    async function releaseTicket(token, { keepalive = false } = {}) {
+    // 放弃预览后可能立即离开页面，票据释放统一用小 JSON keepalive。
+    async function releaseTicket(token) {
       if (!token) return;
       try {
-        if (keepalive) {
-          await fetch(API_BASE + "/api/data/import-release", {
-            method: "POST",
-            headers: { "Content-Type": "application/json", "X-AnySwitch-Panel": "1" },
-            body: JSON.stringify({ token }),
-            keepalive: true,
-          });
-        } else {
-          await request("POST", "/api/data/import-release", { token });
-        }
+        await fetch(API_BASE + "/api/data/import-release", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-AnySwitch-Panel": "1" },
+          body: JSON.stringify({ token }),
+          keepalive: true,
+        });
       } catch { /* 后端仍有到期清理兜底 */ }
     }
-    function discardPreview(options) {
-      void releaseTicket(ticket, options);
+    function discardPreview() {
+      void releaseTicket(ticket);
       ticket = null;
       preview = null;
       customPath = null;
     }
     function openModal() { modal.classList.add("show"); }
     function openImportModal() { dismissImport(); openModal(); }
-    function dismissImport(options) {
+    function dismissImport() {
       importRequestGeneration++;
-      discardPreview(options);
+      discardPreview();
       modal.classList.remove("show");
       if (!busy) void cleanupUpload();
       resetDropzone();
@@ -4044,7 +4041,7 @@ async function api(method, path, body, signal) {
     // 初始显隐由控制器定，不靠 markup 上的 disabled：票据状态只有一处真相。
     setBusy(false);
     applyBtn.disabled = true; // 弹窗只能随预览打开，打开时才按票据放开
-    doc.defaultView?.addEventListener("pagehide", () => dismissImport({ keepalive: true }));
+    doc.defaultView?.addEventListener("pagehide", dismissImport);
     // 视图作用域钩子，由设置页子 tab 机制调用（与「关于」的 enter/leave 同款）。
     // 离开时复位结果，但「离开期间才落地的结果」要留到用户切回看过。
     return {
