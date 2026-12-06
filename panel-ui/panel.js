@@ -3758,17 +3758,39 @@ async function api(method, path, body, signal) {
     // ── 导入：预览与落点选择全在弹窗里 ──────────────────────────
     // 「备份并导入」单击即落定：内置浏览器里 window.confirm 会卡死，而写入前服务端
     // 本来就会把整份数据备份一遍，红色确认态只是多一步，取消随时可点。
-    function openModal() { modal.classList.add("show"); }
-    function openImportModal() { importRequestGeneration++; resetDropzone(); openModal(); }
-    // 取消/关闭 = 丢弃这次选择：票据作废（服务端留着等过期扫掉），卡面回初值。
-    function closeModal() {
-      importRequestGeneration++;
-      modal.classList.remove("show");
-      if (!busy) void cleanupUpload();
-      resetDropzone();
+    async function releaseTicket(token, { keepalive = false } = {}) {
+      if (!token) return;
+      try {
+        if (keepalive) {
+          await fetch(API_BASE + "/api/data/import-release", {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "X-AnySwitch-Panel": "1" },
+            body: JSON.stringify({ token }),
+            keepalive: true,
+          });
+        } else {
+          await request("POST", "/api/data/import-release", { token });
+        }
+      } catch { /* 后端仍有到期清理兜底 */ }
+    }
+    function discardPreview(options) {
+      void releaseTicket(ticket, options);
       ticket = null;
       preview = null;
       customPath = null;
+    }
+    function openModal() { modal.classList.add("show"); }
+    function openImportModal() { dismissImport(); openModal(); }
+    function dismissImport(options) {
+      importRequestGeneration++;
+      discardPreview(options);
+      modal.classList.remove("show");
+      if (!busy) void cleanupUpload();
+      resetDropzone();
+    }
+    // 取消/关闭 = 丢弃这次选择，卡面回初值。
+    function closeModal() {
+      dismissImport();
       showCardLine(summaryLine, "", initial.import);
       showMeta(importMeta, "");
     }
@@ -3781,7 +3803,7 @@ async function api(method, path, body, signal) {
       modalSummary.hidden = true; modalMeta.hidden = true; applyBtn.hidden = true; modalError.hidden = true;
     }
     function setDropError(text) {
-      ticket = null; preview = null;
+      discardPreview();
       void cleanupUpload();
       resetDropzone(); dropzone.classList.add("is-error"); dropTitle.textContent = text; dropSubtitle.textContent = ""; reselectBtn.hidden = false;
     }
@@ -3798,14 +3820,22 @@ async function api(method, path, body, signal) {
       fileName = name || ""; if (uploaded?.uploadId) uploadId = uploaded.uploadId; showLoading(fileName);
       try {
         const result = await request("POST", "/api/data/import-preview", { zipPath, uploadId });
-        if (generation !== importRequestGeneration) { if (uploaded?.uploadId) await cleanupUpload(uploaded.uploadId); return; }
+        if (generation !== importRequestGeneration) {
+          void releaseTicket(result.token);
+          return;
+        }
         if (uploaded?.uploadId) uploadId = uploaded.uploadId;
         showPreview(result);
-      } catch { if (generation === importRequestGeneration) setDropError("配置包未能读取，请重试。"); }
+      } catch {
+        if (generation === importRequestGeneration) setDropError("配置包未能读取，请重试。");
+      } finally {
+        if (generation !== importRequestGeneration && uploaded?.uploadId) await cleanupUpload(uploaded.uploadId);
+      }
     }
     async function handleFile(file) {
       if (!file || busy) return;
       if (!/\.zip$/i.test(file.name || "")) { setDropError("请选择 .zip 格式的配置包。"); return; }
+      discardPreview();
       setBusy(true); const generation = ++importRequestGeneration; showLoading(file.name);
       try { await cleanupUpload(); if (generation !== importRequestGeneration) return; const form = new FormData(); form.append("file", file, file.name); const uploaded = await request("POST", "/api/data/import-upload", form);
         if (generation !== importRequestGeneration) { await cleanupUpload(uploaded.uploadId); return; }
@@ -3877,13 +3907,16 @@ async function api(method, path, body, signal) {
         if (picked.cancelled || generation !== importRequestGeneration) return;
         const pickedName = String(picked.pickedPath || "").split(/[\\/]/).pop();
         if (!/\.zip$/i.test(pickedName)) { setDropError("请选择 .zip 格式的配置包。"); return; }
+        discardPreview();
         await cleanupUpload();
         if (generation !== importRequestGeneration) return;
-        ticket = null; preview = null; customPath = null;
         fileName = pickedName;
         await previewPath(picked.pickedPath, fileName, null, generation);
-      } catch { setDropError("配置包未能读取，请重试。"); }
-      finally { setBusy(false); }
+      } catch { if (generation === importRequestGeneration) setDropError("配置包未能读取，请重试。"); }
+      finally {
+        if (generation !== importRequestGeneration) void cleanupUpload();
+        setBusy(false);
+      }
     }
 
     async function runCustomPick() {
@@ -3941,6 +3974,8 @@ async function api(method, path, body, signal) {
       applyBtn.disabled = true;
       applyBtn.textContent = "正在备份并导入…";
       modalError.hidden = true;
+      // 票据交给 apply；关闭弹窗时不能发 release 与这次请求争抢票据。
+      ticket = null;
       try {
         // 业务失败（HTTP 200 + ok:false）由 api() 统一抛出并把服务端原文挂到 err.code，
         // 这里不再判一次 ok，否则重造出的 Error 会丢掉原文。
@@ -4009,11 +4044,17 @@ async function api(method, path, body, signal) {
     // 初始显隐由控制器定，不靠 markup 上的 disabled：票据状态只有一处真相。
     setBusy(false);
     applyBtn.disabled = true; // 弹窗只能随预览打开，打开时才按票据放开
+    doc.defaultView?.addEventListener("pagehide", () => dismissImport({ keepalive: true }));
     // 视图作用域钩子，由设置页子 tab 机制调用（与「关于」的 enter/leave 同款）。
     // 离开时复位结果，但「离开期间才落地的结果」要留到用户切回看过。
     return {
       enter() { away = false; awaitReturn = false; },
-      leave() { away = true; if (awaitReturn) return; resetResults(); },
+      leave() {
+        away = true;
+        dismissImport();
+        if (awaitReturn) return;
+        resetResults();
+      },
     };
   }
 
