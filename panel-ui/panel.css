@@ -1163,7 +1163,7 @@
   }
   @container board (660px <= width < 890px) {
     .sidebar-col { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
-    .sidebar-col .live-log-region { grid-column: 1 / -1; }
+    .sidebar-col .live-log-region, .sidebar-col #msCard { grid-column: 1 / -1; }
   }
 
   .board-service-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); }
@@ -1682,10 +1682,17 @@
   /* 仅展开态显示的元素（如多实例栏的「全局汇总」行）：hidden 时盖掉 session-row 的 display:flex */
   .detail-open-only[hidden] { display: none; }
   .main-col { container: endpoints / inline-size; }
-  @container endpoints (width < 530px) {
+  @container endpoints (width < 700px) {
     .telemetry-grid, .instance-telemetry-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .agent-brand, .agent-headings, .agent-actions { min-width: 0; flex-wrap: wrap; }
     .agent-headings h3 { overflow-wrap: anywhere; }
+    .session-row { flex-wrap: wrap; }
+    .session-main { width: 100%; min-width: 0; }
+    .session-tokens-line { overflow-wrap: anywhere; }
+    .session-tags-line { width: 100%; min-width: 0; flex-wrap: wrap; }
+  }
+  @container endpoints (width < 360px) {
+    .telemetry-grid, .instance-telemetry-grid { grid-template-columns: minmax(0, 1fr); }
   }
 
   .telemetry-card {
@@ -1739,8 +1746,8 @@
     padding: 10px 14px; border-top: 1px solid var(--divider); font-size: 12px;
   }
   .session-row:first-child { border-top: none; }
-  .session-main { display: flex; flex-direction: column; gap: 2px; }
-  .session-name-line { display: flex; align-items: center; gap: 8px; font-weight: 600; color: var(--text); }
+  .session-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .session-name-line { display: flex; align-items: center; gap: 8px; font-weight: 600; color: var(--text); flex-wrap: wrap; }
   .session-tokens-line { font-family: var(--font-mono); font-size: 11px; color: var(--text-3); font-variant-numeric: tabular-nums; }
   .session-tags-line { display: flex; align-items: center; gap: 6px; }
   .tag-bubble {
@@ -1880,7 +1887,8 @@
   /* 弹窗 Modal */
   .modal-overlay {
     position: fixed; inset: 0; background: rgba(0, 0, 0, 0.45); backdrop-filter: blur(2px);
-    display: flex; align-items: center; justify-content: center; z-index: 300;
+    display: flex; align-items: safe center; justify-content: center; z-index: 300;
+    overflow-y: auto; padding-block: 16px;
     opacity: 0; pointer-events: none; transition: opacity 160ms var(--ease-out);
   }
   .modal-overlay.show { opacity: 1; pointer-events: auto; }
@@ -1891,6 +1899,7 @@
   .modal-card {
     background: var(--surface); border: 1px solid var(--border-strong);
     border-radius: var(--radius-lg, 12px); box-shadow: var(--shadow-lg); width: 100%; max-width: 520px;
+    max-height: calc(100dvh - 32px); overflow-y: auto;
     padding: 20px 24px; transform: translateY(8px); transition: transform 160ms var(--ease-out);
   }
   .modal-overlay.show .modal-card { transform: translateY(0); animation: modal-in 160ms var(--ease-out); }
@@ -3821,6 +3830,9 @@
      数值 max-content），数值列宽取全组最长行 → 各行轨道右端严格对齐（旧 flex 行 val 为
      auto 宽，右端参差）。序号列只有在每行都带 rank 时才齐整——调用方要么全带、要么全不带。 */
   .stats-bars { display: grid; grid-template-columns: max-content minmax(0, 38%) minmax(0, 1fr) max-content; column-gap: 8px; font-size: 11.5px; }
+  @container stats (width < 540px) {
+    .stats-bars { grid-template-columns: max-content minmax(0, 1fr) minmax(0, 1.6fr) max-content; column-gap: 6px; }
+  }
   .stats-bars .empty-hint { grid-column: 1 / -1; }
   /* 行不进自己的盒子、成员直接成为容器 grid 的项（才共享列宽）。连带后果：序号复用看板
      状态检测卡的 .ms-rank（10px mono 灰字，仅第 1 名 .top 走 accent，规则定义在 .ms-list
@@ -3858,8 +3870,8 @@
      上下居中：环与整榜在左半行内各自垂直居中，
      图例条目数变化会带动环位置——顶对齐可避免该跳动，此处改居中即接受此联动 */
   .stats-usage-donut-wrap { display: flex; align-items: center; gap: 32px; min-width: 0; flex-wrap: wrap; }
-  .stats-usage-donut { position: relative; flex: 0 0 auto; }
-  .stats-usage-donut svg { display: block; width: 248px; height: 248px; }
+  .stats-usage-donut { position: relative; flex: 0 1 248px; min-width: 0; }
+  .stats-usage-donut svg { display: block; width: 100%; max-width: 248px; height: auto; }
   .stats-usage-center-tokens { font-size: 16px; font-weight: 700; fill: var(--text); font-family: var(--font-mono); }
   .stats-usage-center-unit { font-size: 9.5px; fill: var(--text-3); font-family: var(--font-mono); }
   .stats-usage-slice { fill: none; stroke-linecap: butt; cursor: pointer; transition: opacity 140ms var(--ease-out); }
