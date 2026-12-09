@@ -10,11 +10,31 @@
 
 集中配置模型渠道，将客户端请求转发到你选定的上游，并在浏览器里查看请求、路由和用量。
 
-[下载 Windows x64 安装器](https://github.com/Aurora0134/Anyswitch/releases/download/v0.7.5/anyswitch-v0.7.5-win-x64-setup.exe) · [v0.7.5 源码](https://github.com/Aurora0134/Anyswitch/tree/v0.7.5) · [发布说明](https://github.com/Aurora0134/Anyswitch/releases/tag/v0.7.5)
+[下载 Windows x64 安装器](https://github.com/Aurora0134/Anyswitch/releases/download/v0.7.6/anyswitch-v0.7.6-win-x64-setup.exe) · [v0.7.6 源码](https://github.com/Aurora0134/Anyswitch/tree/v0.7.6) · [发布说明](https://github.com/Aurora0134/Anyswitch/releases/tag/v0.7.6)
 
 Windows 10/11 x64。安装器未做代码签名，Windows 可能提示发布者未知。
 
 </div>
+
+## 维护状态与迁移
+
+Web v0.7.6 为最终维护版本，此后结束维护（EOL）。后续开发与新功能默认在 Anyswitch Desktop 进行，Desktop 同时提供桌面应用和浏览器面板。项目与下载入口见 [Aurora0134/anyswitch-desktop](https://github.com/Aurora0134/anyswitch-desktop)。安装并启动 Desktop 后，可通过浏览器访问 `http://127.0.0.1:47920/panel`。下文保留 Web v0.7.6 的安装、使用与升级说明。
+
+### 从 Web 迁移到 Desktop
+
+1. 在 Web 面板的 **设置 → 高级选项 → 配置迁移** 中导出 `anyswitch-export-*.zip` 配置包。
+2. 等待 Web 的在途请求和终端会话结束，停止 Web 中继，再安装并启动 Desktop。在 Desktop 的 **设置 → 高级选项 → 配置迁移** 中导入该 zip，核对导入预览后确认。
+3. 根据导入提示重新填写缺失的 API Key，复核模型设置和客户端路由，再启动 Desktop 中继并同步客户端配置。
+
+配置包支持迁入渠道、号池、路由链、提示词预设与 Skills。迁移时需注意以下边界。
+
+- 渠道的逐模型自定义设置（`provider.models`）会基于按 `modelFilter` 筛选后的 `discovered` 模型重置，导入后需重新核对和设置。
+- `clientPolicies` 会保留为配置数据，但 Desktop 不会应用这些策略。
+- 导出包中列在 `skippedCredentials` 的渠道及缺少 API Key 的渠道，需在导入后重新填写密钥。
+- 这是从 Web 导出包到 Desktop 的配置迁移。用量统计与本地客户端会话记录不在包内，也不提供完整或双向迁移。
+- 两版使用独立数据目录，但会管理同一批真实客户端配置。切换时应控制中继启停与同步顺序，避免客户端配置被另一版覆盖。
+
+zip 未加密且可能包含明文 API Key。请妥善保管，导入完成后删除配置包。
 
 ## 发出第一条请求
 
@@ -71,30 +91,30 @@ Anyswitch 为下列客户端提供启动器。已接入的命令行客户端可�
 在 Windows 上安装 Git 和受支持的 Node.js（`>=22.15.0 <23 || >=23.8.0`），然后在命令提示符中执行下列命令。`npm install` 用于虚拟终端，可按需执行。
 
 ```bat
-git clone --branch v0.7.5 --single-branch https://github.com/Aurora0134/Anyswitch.git
+git clone --branch v0.7.6 --single-branch https://github.com/Aurora0134/Anyswitch.git
 cd Anyswitch
 npm install
 wscript panel-app.vbs
 ```
 
-## 升级到 v0.7.5
+## 升级到 v0.7.6
 
 升级前可备份 `%LOCALAPPDATA%\Anyswitch\`。程序与用户数据分开存放，同一 Windows 用户升级后可继续使用原渠道、凭据、设置、预设和用量记录。请在会话空档升级。重启中继会中断在途请求和运行中的虚拟终端。
 
 ### 从旧源码版升级
 
-GitHub 上的 v0.7.4 没有安装器。你可以改用 v0.7.5 的 Windows x64 安装器，保留旧源码目录和用户数据。继续使用源码时，在原仓库目录运行 `git status --short` 并处理本地改动。工作树干净后执行以下命令，再从看板重启服务。
+GitHub 上的 v0.7.4 没有安装器。你可以改用 v0.7.6 的 Windows x64 安装器，保留旧源码目录和用户数据。继续使用源码时，在原仓库目录运行 `git status --short` 并处理本地改动。工作树干净后执行以下命令，再从看板重启服务。
 
 ```bat
-git fetch --no-tags origin tag v0.7.5
-git switch --detach v0.7.5
+git fetch --no-tags origin tag v0.7.6
+git switch --detach v0.7.6
 npm install
 ```
 
 ### 从打包版升级
 
-1. 如果正在使用 **0.7.5-preview**，等请求和终端会话结束后，在看板的 **服务状态** 中选择 **停止**，再选择 **确认停止**。
-2. 下载本页顶部的 v0.7.5 安装器，在原安装位置运行。安装器会保留用户数据。
+1. 等请求和终端会话结束后，在看板的 **服务状态** 中选择 **停止**，再选择 **确认停止**。
+2. 下载本页顶部的 v0.7.6 安装器，在原安装位置运行。安装器会保留用户数据。
 3. 注销并重新登录 Windows，让旧面板进程退出。然后从开始菜单打开 **Anyswitch (Installed)**，在 **设置 → 高级选项 → 更新通道** 选择 **稳定版**。
 
 从 v0.7.5 起，打包版可在 **设置 → 关于** 检查、下载并应用后续更新。面板会验证独立更新包的签名。

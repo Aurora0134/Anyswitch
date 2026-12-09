@@ -1,5 +1,11 @@
 # Contributing to Anyswitch
 
+## Project status
+
+Web v0.7.6 is the final maintained Web release and this Web project is now EOL. New development defaults to [Aurora0134/anyswitch-desktop](https://github.com/Aurora0134/anyswitch-desktop), including its browser panel at `http://127.0.0.1:47920/panel`. Issues and pull requests for new development should target the Desktop repository.
+
+The Web export bundle can be imported by Desktop for configuration migration. Per-model customizations in `provider.models` reset to discovered model data filtered by `modelFilter`; `clientPolicies` remain stored but are not applied by Desktop; channels listed in `skippedCredentials` or missing an API key require their keys to be re-entered after import.
+
 ## English
 
 ### Testing
