@@ -1,9 +1,9 @@
-# 面板美术风格重构 · 风格片段契约（常驻主题机制）
+# 面板主题与风格片段契约
 
-目标：面板三文件 `../panel.html`（DOM + 开屏内联脚本）/ `../panel.css`（全部样式）/ `../panel.js`（主脚本），现有 4 套可切换面板主题片段（`default` 默认 / `cyan` / `aurora` / `sepia`），覆盖于 panel.css 基座（结构基础层，本身不再是可选主题）之上；另有动态第五主题「自定义」（`wallpaper`），不进本机制，见下文专节。`default` 是经典默认蓝，token 与基座 :root 三段同源；`cyan` 是原 `saas` 皮肤改名（深海青），老存档 `saas` 由首帧脚本别名迁移为 `cyan`。
+目标：面板三文件 `../panel.html`（DOM + 开屏内联脚本）/ `../panel.css`（全部样式）/ `../panel.js`（主脚本），现有 4 套可切换面板主题片段（`default` 默认 / `cyan` / `aurora` / `sepia`），覆盖于 panel.css 基座（结构基础层，不可单独选择）之上；另有动态第五主题「自定义」（`wallpaper`），不进本机制，见下文专节。`default` 是经典默认蓝，token 与基座 :root 三段同源。`cyan` 表示深海青。
 **布局、DOM 结构、文案、既有注释一律不动**；只换皮肤。
 
-主题已转正为常驻设置：片段以横幅块形式存于 panel.css（每块带 `/* ===== style-lab: SLUG ===== */`
+主题是常驻设置。片段以横幅块形式存于 panel.css（每块带 `/* ===== style-lab: SLUG ===== */`
 横幅注释），本目录的 `SLUG.css` 是**源文件**——改动片段后必须把最新内容同步嵌入 panel.css 对应块。
 
 同步由维护侧全量套件强制校验：解析 panel.css 的
@@ -13,11 +13,11 @@
 
 ## 切换机制（集成方实现，片段作者只需了解）
 
-- `<html>` 上新增 `data-style` 属性：`default`（默认）/ `cyan` / `aurora` / `sepia` = 四套风格，
+- `<html>` 使用 `data-style` 属性：`default`（默认）/ `cyan` / `aurora` / `sepia` = 四套风格，
   另有动态第五项 `wallpaper`（见下节，不走静态片段机制）。
-  已退役的 `blueprint` / `neon` / `industrial` / `editorial` / `anthropic` 片段随退役删除；
-  `saas` 是 `cyan` 的历史键名：老存档的 `saas` 首帧别名迁移为 `cyan`，不按退役值丢弃。
-  存档缺失、空串、上述退役值或任何未知值，首帧一律解析为 `default` 并覆写存档。
+  首帧脚本将存档中的兼容别名 `saas` 解析为 `cyan`。
+  `blueprint`、`neon`、`industrial`、`editorial` 和 `anthropic` 均为不支持的键。
+  存档缺失、空串、上述不支持的键或未知值均回落到 `default` 并覆写存档。
 - 亮暗仍由既有 `data-theme="light|dark"` + `prefers-color-scheme` 决定，与 `data-style` 正交，
   亮暗由右上角按钮独立控制。
 - 设置弹窗「面板主题」栏切换，即时生效，localStorage `panel-style` 记忆在本机。
@@ -79,8 +79,8 @@ CSS 规则自然恢复生效。
 不会被作用域内的规则命中），把 `:root[data-style="SLUG"] { … }` 这类 token 定义收进去会让整份
 token 一起失效、整套皮肤退化为基座值。同理，`@keyframes` 不参与样式匹配，也留在块外顶层。
 边界（块内只许覆盖规则、块外只许 `:root` token 规则与 `@keyframes`）由
-维护侧全量套件校验；改写与改写前版本（d170982）的选择器、特异性、规则条数、
-多重集、声明逐条等价同样由维护侧全量套件校验。
+维护侧全量套件校验。按套件指定的基准逐项核对选择器、特异性、规则条数、
+多重集和声明。
 
 ## 必须定义齐全的 token（亮色一套、暗色一套，语义不变只换值）
 
@@ -97,7 +97,7 @@ token 一起失效、整套皮肤退化为基座值。同理，`@keyframes` 不�
 `--spark-line --spark-fill --danger-glow`
 `--shadow-xs --shadow-sm --shadow-md --shadow-lg`
 
-新增 token（集成方会把基础 CSS 改成带基座值兜底的 `var()`，片段只需给值）：
+片段专用 token（基础 CSS 用带基座值兜底的 `var()`，片段只需给值）：
 `--radius-sm --radius-md --radius-lg`（基座基准 6px / 8px / 12px）
 `--accent-gradient`（品牌图标渐变，基座基准 `linear-gradient(135deg, #3b82f6 0%, #1d4ed8 100%)`）
 `--accent-glow`（品牌图标/强调光晕阴影，基座基准 `0 2px 8px rgba(37, 99, 235, 0.35)`）

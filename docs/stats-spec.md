@@ -22,13 +22,13 @@
 | TPS | 每模型 `Σcompletion / Σ((durationMs-ttftMs)/1000)`（总量加权，非单请求平均）；排除 completion<=0 或生成段 <0.2s。**卡内榜单 Top10**（avgTps 降序，并列按 key 字母序，见 R-27）。**非流式流量因 ttft 代理恒被排除**（见 R-14）。**样本 <10 的模型整行不显示**（小样本均值被单请求噪声主导，见 R-17）。 |
 | 端点工时表 | 按 agentId：requests / tokens / sessions(30min 空档切段数 + sessionEnds) / workMs(busy 区间并集)。**legacy session 行 tokens 计入本卡但不进热力图/趋势**——两口径对不上是设计使然。 |
 
-布局：页头为「使用统计」标题 + 双子 tab（总览 | 请求日志，localStorage `panel-stats-subtab` 存档，默认总览）；总览即原有全部卡片。总览内：TTFT 与 TPS 两卡在 `.skills-grid.stats-quad` 网格并排一行（左列=TTFT，右列=TPS，窄屏折行）。**双卡等高**（以 TTFT 卡为准，网格 stretch + 卡片纵向撑满，见 R-28）；卡内榜单不足固定行数（TTFT 5 / TPS 10）时尾部补虚线占位行；**就绪空态（数据已落地且该卡为空，见 R-29）为例外**，不等高、不补占位。**不可见不取数不渲染**（R-25）。
+布局：页头为「使用统计」标题 + 双子 tab（总览 | 请求日志，localStorage `panel-stats-subtab` 存档，默认总览）；总览包含全部统计卡片。TTFT 与 TPS 两卡在 `.skills-grid.stats-quad` 网格并排一行（左列=TTFT，右列=TPS，窄屏折行）。**双卡等高**（以 TTFT 卡为准，网格 stretch + 卡片纵向撑满，见 R-28）；卡内榜单不足固定行数（TTFT 5 / TPS 10）时尾部补虚线占位行；**就绪空态（数据已落地且该卡为空，见 R-29）为例外**，不等高、不补占位。**不可见不取数不渲染**（R-25）。
 
 子 tab：统计页分「总览 | 请求日志」（页头标题右侧，localStorage `panel-stats-subtab` 记忆，默认总览）。总览=本节上述全部卡片，原样保留。请求日志=journal 行级透传列表：`GET /panel/api/stats/logs` → usage-journal `readRequestsLog`，范围 today/1d/7d/14d/30d/all/custom（1d 滚动 24 小时；自然日范围分别回推 0/6/13/29/89 天，日历运算防 DST；custom 传起止分钟或实时结束标记），筛选=来源/渠道/模型/状态，排序=时间/用时双向（表头点击），服务端分页 20/50/100，子 tab 激活且页面可见时 5s 轮询。时间按钮打开日期范围弹层，含六种预设、分钟级起止时间、日历选择、范围校验与结束时间实时跟随。渠道名读取时解析（R-16 同一解析器），模型显示名剥 wire 前缀（`stripWirePrefix`，与聚合层同一实现）。失败行整行淡红底，点击就地展开详情（错误信息/接口格式/流式/实例/请求模型/渠道 ID/精确时间）。
 
 ## 2. 红线约束
 
-R-03 与 R-10 已作废，编号不再复用，其余编号保持稳定。
+R-03 与 R-10 为保留编号，不得复用。其余编号保持稳定。
 
 ### R-01 横条填充上限 85%
 最长条不顶到轨道右端，留出呼吸余量。
@@ -65,7 +65,7 @@ journal 行归到**实际应答节点+绑定模型**；虚拟 auto 与中间失�
 
 ### R-09 路由链灯无黄档（仅链灯；他处红黄绿不变）
 链灯三态：绿=可用 / 红=不可用退避 / 灰=无数据（进程生命周期内）。"慢但可用"不构成黄档。
-红档的锁死判据是连续失败达到阈值（`CHAIN_DEMOTE_AFTER_FAILURES`）。计数口径是"该成员本次请求彻底失败"，链尾一跳与单成员池同样计入（此前只有被越过的那一跳计数，链尾因此永不亮红）。
+红档的锁死判据是连续失败达到阈值（`CHAIN_DEMOTE_AFTER_FAILURES`）。计数口径是"该成员本次请求彻底失败"，链尾一跳与单成员池同样计入。
 - 锚点：chain-routing.mjs lamps 的三态定义与不设黄档的说明（约 :299）
 - 钉住：panel.test.mjs「链路状态区不含 TTFT 黄档判定」
 - 边界：仅路由链点阵；监测页 TTFT 灯、模型稳定性灯仍是红/黄/绿三档——**这是有意差分，不是不一致**。
@@ -88,7 +88,7 @@ style-lab/*.css 是源文件，改动必须同步嵌入 panel.css 对应横幅�
 - 锚点：usage-rollup.mjs `TPS_MIN_GEN_SEC`（约 :31，折叠时逐行过滤）+ usage-stats.mjs TPS 合并出口；agent-metrics.mjs 非流式 ttft 代理（约 :824/:2078）
 
 ### R-15 claude request/session 行防双计（窗口级）
-窗口内某 agentId 已有 request 行，则其 session-end 行 tokens 不再合并（全有或全无）。跨 per-launch journaling 上线边界的混合窗口会整段丢掉老 session tokens（断崖），属已知边界，见 §4.3。
+窗口内某 agentId 已有 request 行，则其 session-end 行 tokens 不合并（全有或全无）。跨 per-launch journaling 上线边界的混合窗口会整段丢掉老 session tokens（断崖），属已知边界，见 §4.3。
 - 锚点：usage-stats.mjs coveredAgents（约 :422）
 - 钉住：usage-stats.test.mjs merge/防双计两用例
 
@@ -112,13 +112,11 @@ journal/统计按渠道或号池 id 分键（wire 身份，永不随改名变）
 codex 卡的实例行只对应 codex.exe 引擎进程（桌面 GUI 每会话拉起的 app-server 子进程），一个桌面会话一行，实例 id 形如 `codex-<引擎pid>`。ChatGPT.exe 外壳与 codex-code-mode-host.exe / codex-command-runner.exe 沙箱宿主仍计入卡面进程数（`procCounts.codex` / `codexPids` 全家桶口径不变），但不产生实例行：`normalizeInstanceId` 与实例 housekeeping（占位行、PID 存活对账）都只对 `codexEnginePids` 集合 reconcile；GUI pid 标签经血缘表折叠到引擎 pid，同会话收敛到同一行。
 - 锚点：agent-metrics.mjs `codexEnginePids`（parseTasklistCsv 约 :447 填入；normalizeInstanceId 约 :210、实例 housekeeping 约 :1862 消费）
 - 钉住：agent-metrics.test.mjs「lists one instance for a desktop session (ChatGPT.exe GUI + codex.exe engine)」+「spawns no instance row for a short-lived codex-command-runner.exe」+「evicts the codex instance row when its engine process exits」+「folds codex ids against the engine pid set, not the whole bucket」
-- 拍板：2026-09-12（全家桶口径下一个桌面会话恒列 GUI+引擎两行、command-runner 闪现再加行，收窄）
 
 ### R-20 状态检测/渠道可用性/Flow Rail 覆盖一次性 relay 流量
 看板「状态检测」卡、渠道管理页行尾可用性灯/TTFT 均值、路由链运行时（Flow Rail）的唯一数据源是常驻 relay 进程内的 stability 追踪器与链状态；一次性 relay（claude/kimi 的 per-launch relay，随机端口、面板够不到）的流量必须经 session-report 通道捎带，由常驻 relay 代记代并：reporter 随快照捎带 `stabilityBatch`（终态 + 尝试级失败各一条，归因与 TTFT 规则同 R-06/R-07 与 journal 行，monotonic `seq`，POST 成功才清缓冲、失败重发）与 `chainRuntime`（链位置 + 节点成败全量覆盖）；常驻 `reportSession` 按会话游标去重后喂本进程 stability 追踪器，`/api/internal/route-chain-runtime` 把各存活会话的链 dump 并入 `buildChainRuntime`（同端点取最新 since）。禁止在一次性 relay 内自建 stability 追踪器（瞬态进程落盘即竞态）。
 - 锚点：agent-metrics.mjs `createSessionReporter`（stabilityPending / recordRetryCtx / setChainState）+ `reportSession`（sessionStabilitySeq 去重 / reportedChainStates / getReportedChainRuntime）；server.mjs `tracker?.setChainState?.(handler.chainState)`；openai-server.mjs route-chain-runtime 合并处
 - 钉住：agent-metrics.test.mjs「per-launch stability batch + chain runtime relay」组；anthropic-server-chain.test.mjs「稳定性批量随快照捎带」「链运行时随快照捎带」；openai-server-chain.test.mjs「一次性 relay 捎带的链状态并入 runtime」
-- 拍板：2026-09-15（claude 流量长期不进状态检测/渠道灯，用户拍板修复）
 
 ### R-21 TTFT 出榜样本下限 10（与 TPS 同机制）
 每模型有效 TTFT 样本（`ok===true && ttftMs>0` 的请求）不足 10 个时整行从「首字响应 TTFT」卡的按模型 Top5 剔除——与 R-17 同一理由：小样本均值被单请求噪声主导，读数没有参考意义。数据层面剔除（usage-stats.mjs 聚合出口），不是前端隐藏；样本数徽标「· N 次」仍在值文案里，达标的行照常标注。今日概览的平均 TTFT 与按桶 avg/p95 趋势不受此下限影响（那是全窗口口径，非按模型行）。
